@@ -148,7 +148,8 @@ def nws_point(lat, lon):
     rel = props.get("relativeLocation", {}).get("properties", {})
     return {"lat": lat, "lon": lon, "city": rel.get("city", ""),
             "state": rel.get("state", ""), "timezone": tz,
-            "hourly_url": hourly_url, "grid": props.get("gridId", "")}
+            "hourly_url": hourly_url, "grid": props.get("gridId", ""),
+            "stations_url": props.get("observationStations")}
 
 def _quantity(obj):
     return _number(obj.get("value")) if isinstance(obj, dict) else None
@@ -260,3 +261,77 @@ def acis_history(lat, lon, start, end):
     encoded = urlencode({"params": json.dumps(params)}).encode("utf-8")
     result = _json(ACIS, "ACIS historical climate data", data=encoded)
     return parse_history(result, start, end)
+
+
+def parse_observations(response, start, end):
+    """Parse valid hourly/subhourly observations within requested UTC interval."""
+    out = []
+    for feature in response.get("features") or []:
+        properties = feature.get("properties") or {}
+        q = properties.get("temperature") or {}
+        temp = _fahrenheit(q.get("value"), q.get("unitCode"))
+        if temp is None:
+            continue
+        try:
+            stamp = datetime.fromisoformat(properties["timestamp"])
+            if stamp.tzinfo is None:
+                continue
+            stamp = stamp.astimezone(timezone.utc)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if start <= stamp <= end:
+            out.append({"utc": stamp, "temperature_f": temp})
+    return out
+
+def nws_today_observations(point, local_day, forecast_hour_keys):
+    """Try nearest stations, selecting one station with best missing-hour coverage.
+
+    Do not stitch measurements from multiple sites together. NWS data is public
+    but station temperature quality and coverage vary by location.
+    """
+    tz = ZoneInfo(point["timezone"])
+    start = datetime.combine(local_day, time.min, tzinfo=tz).astimezone(timezone.utc)
+    end = min(datetime.now(timezone.utc),
+              datetime.combine(local_day + timedelta(days=1), time.min, tzinfo=tz).astimezone(timezone.utc))
+    if end <= start:
+        return [], None
+    endpoint = point.get("stations_url")
+    parsed = urlparse(endpoint or "")
+    if parsed.scheme != "https" or parsed.hostname != "api.weather.gov":
+        raise WeatherError("NWS did not supply a nearby-station lookup for this location.")
+    result = _json(endpoint, "NWS nearby stations")
+    station_ids = []
+    for entry in result.get("features") or []:
+        props = entry.get("properties") or {}
+        station = props.get("stationIdentifier")
+        if not station:
+            station = str(entry.get("id", "")).rstrip("/").split("/")[-1]
+        if station and re.fullmatch(r"[A-Za-z0-9_-]+", station):
+            station_ids.append(station)
+    if not station_ids:
+        for item in result.get("observationStations") or []:
+            sid = str(item).rstrip("/").split("/")[-1]
+            if re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+                station_ids.append(sid)
+    params = urlencode({"start": start.isoformat(), "end": end.isoformat(), "limit": 500})
+    best, best_id, best_count = [], None, -1
+    had_response = False
+    forecast_keys = set(forecast_hour_keys)
+    needed = {start + timedelta(hours=i) for i in range(math.ceil((end-start).total_seconds()/3600))}
+    needed -= forecast_keys
+    for sid in list(dict.fromkeys(station_ids))[:3]:
+        try:
+            obs = parse_observations(_json(f"{NWS}/stations/{sid}/observations?{params}",
+                                           "NWS station " + sid), start, end)
+            had_response = True
+        except WeatherError:
+            continue
+        observed_keys = {r["utc"].replace(minute=0, second=0, microsecond=0) for r in obs}
+        count = len(observed_keys & needed)
+        if count > best_count:
+            best, best_id, best_count = obs, sid, count
+        if needed <= observed_keys:
+            break
+    if not had_response:
+        raise WeatherError("No nearby NWS station observation feed responded. Today's GDD may remain unavailable.")
+    return best, best_id
