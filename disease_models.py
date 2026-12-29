@@ -18,7 +18,8 @@ INCOMPLETE="Incomplete"
 CLEAR="Not triggered"
 REFERENCE="Reference only"
 EXCLUDED="Excluded"
-ORDER={s:i for i,s in enumerate([MET,POSS,ADVICE,INCOMPLETE,CLEAR,REFERENCE,EXCLUDED])}
+DORMANT="Dormant / stage not met"
+ORDER={s:i for i,s in enumerate([MET,POSS,ADVICE,INCOMPLETE,CLEAR,DORMANT,REFERENCE,EXCLUDED])}
 MILLS=[(34,41),(36,35),(37,30),(39,28),(41,21),(43,18),(45,15),(46,13),
        (48,12),(50,11),(52,9),(54,8),(56,8),(57,7),(59,7),(61,6),(75,6),(77,8),(79,11)]
 BOX_X=list(range(43,87))
