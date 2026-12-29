@@ -1,0 +1,254 @@
+"""Build a deterministic, printable scouting report from existing model outputs.
+
+This module never calculates a new pest or disease risk. It groups existing
+reference-calendar crossings and weather-screen signals without losing dates,
+status, source or host context. Missing model outputs remain unavailable.
+"""
+from datetime import timedelta
+from html import escape
+from urllib.parse import urlparse
+import pandas as pd
+from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED
+
+ACTION_COLS = ["When", "Finding", "Type / status", "Host plants", "What to scout / why", "Source"]
+BLOOM_COLS = ["Date", "Bloom indicator", "Event", "GDD 50", "Timing", "Source"]
+REGIONAL_COLS = ["Pest", "Hosts", "Advisory", "Timing / trigger", "Scouting action", "Applicability", "Source"]
+SIGNALS = (MET, POSS, ADVICE)
+
+
+def plain(value):
+    """Normalize pandas missing values, without inventing data."""
+    if value is None or pd.isna(value):
+        return ""
+    return str(value)
+
+
+def fmt_day(day):
+    return day.strftime("%a %b %d, %Y")
+
+
+def fmt_dates(days):
+    """Combine only contiguous local dates; keep distinct events distinct."""
+    days = sorted(set(days))
+    if not days:
+        return ""
+    spans = []
+    start = end = days[0]
+    for day in days[1:]:
+        if day == end + timedelta(days=1):
+            end = day
+        else:
+            spans.append((start, end))
+            start = end = day
+    spans.append((start, end))
+    return "; ".join(fmt_day(a) if a == b else f"{fmt_day(a)} – {fmt_day(b)}" for a,b in spans)
+
+
+def _pest_actions(pests, today):
+    actions = []
+    for r in pests.to_dict("records"):
+        d = r["Milestone date"]
+        check = plain(r.get("Local check")) or "Confirm host and local presence."
+        reason = f"{plain(r['Event'])} • {float(r['Day']):g} GDD 50. {check}."
+        actions.append({
+            "When": fmt_day(d), "Finding": plain(r["Name"]),
+            "Type / status": "Insect / mite — " + plain(r["Timing"]),
+            "Host plants": plain(r.get("Host Plant")) or "Host list unavailable",
+            "What to scout / why": reason, "Source": plain(r.get("Timing Source")),
+            "_day": d, "_priority": 1,
+        })
+    return actions
+
+
+def _disease_actions(screens, today, end):
+    if screens is None or screens.empty:
+        return [], []
+    active = screens.loc[screens["Weather screen"].isin(SIGNALS) &
+                         screens["Date"].between(today, end)].copy()
+    current, future = [], []
+    for view, out in [(active[active["Date"] == today], current),
+                      (active[active["Date"] > today], future)]:
+        # An advisory on one day never inherits the stronger status from another.
+        for (mid, status), group in view.groupby(["Model ID", "Weather screen"], sort=False):
+            g = group.sort_values("Date")
+            first = g.iloc[0]
+            days = g["Date"].tolist()
+            what = plain(first["Scouting action"])
+            # Preserve distinct trigger dates and conditions. Distinct future
+            # days with the same reason are combined, not silently removed.
+            condition_groups = {}
+            for row in g.to_dict("records"):
+                reason = plain(row.get("Reason"))
+                stamp = plain(row.get("First trigger (local)"))
+                detail = f"{stamp}: {reason}" if stamp else reason
+                condition_groups.setdefault(detail, []).append(row["Date"])
+            details = " | ".join(
+                fmt_dates(dates) + " — " + detail
+                for detail, dates in condition_groups.items()
+            )
+            out.append({
+                "When": fmt_dates(days), "Finding": plain(first["Disease"]),
+                "Type / status": "Disease — " + status,
+                "Host plants": plain(first["Key hosts"]) or "Host list unavailable",
+                "What to scout / why": (what + " Weather: " + details).strip(),
+                "Source": plain(first.get("Research source")),
+                "_day": days[0], "_priority": {MET:0, POSS:2, ADVICE:3}[status],
+            })
+    return current, future
+
+
+def _table(actions, current):
+    if current:
+        # Strongest weather screens, current/recent GDD events, then tentative cues.
+        key = lambda r: (r["_priority"], -r["_day"].toordinal(), r["Finding"])
+    else:
+        key = lambda r: (r["_day"], r["_priority"], r["Finding"])
+    return pd.DataFrame(sorted(actions, key=key), columns=ACTION_COLS)
+
+
+def build_report(*, pests, blooms, screens, regional, today, projection, completed,
+                 host_query="", state_note="", disease_note="", additional_warnings=()):
+    """Use the exact same input frames as the detailed scouting tabs."""
+    end = today + timedelta(days=6)
+    recent_start = today - timedelta(days=7)
+    pests = pests[pests["Milestone date"].between(recent_start, end)]
+    blooms = blooms[blooms["Milestone date"].between(recent_start, end)]
+    now_pests = pests[pests["Milestone date"] <= today]
+    upcoming_pests = pests[pests["Milestone date"] > today]
+    now_disease, future_disease = _disease_actions(screens, today, end)
+    now_table = _table(_pest_actions(now_pests, today) + now_disease, True)
+    future_table = _table(_pest_actions(upcoming_pests, today) + future_disease, False)
+    bloom_rows = []
+    for r in blooms.sort_values(["Milestone date","Day","Name"]).to_dict("records"):
+        bloom_rows.append({"Date":fmt_day(r["Milestone date"]), "Bloom indicator":plain(r["Name"]),
+                           "Event":plain(r["Event"]), "GDD 50":float(r["Day"]),
+                           "Timing":plain(r["Timing"]), "Source":plain(r.get("Timing Source"))})
+    bloom_table = pd.DataFrame(bloom_rows, columns=BLOOM_COLS)
+    region_rows=[]
+    if regional is not None and not regional.empty:
+        for r in regional.to_dict("records"):
+            if r["Advisory status"] == "Outside approximate seasonal window":
+                continue
+            region_rows.append({"Pest":plain(r["Pest"]), "Hosts":plain(r["Key Host Plants"]),
+                                "Advisory":plain(r["Advisory status"]), "Timing / trigger":plain(r["Timing / Trigger"]),
+                                "Scouting action":plain(r["Scouting Action"]),
+                                "Applicability":plain(r["Applicability / Model Area"]),
+                                "Source":plain(r.get("Research Source"))})
+    region_table = pd.DataFrame(region_rows, columns=REGIONAL_COLS)
+    warnings = [state_note] if state_note else []
+    warnings.extend(w for w in additional_warnings if w)
+    if projection is None or projection.empty:
+        warnings.append("GDD projection unavailable; no complete forecast can be inferred.")
+        gdd_today = gdd_end = None
+        gdd_end_day = end
+    else:
+        missing = projection.loc[projection["Projected cumulative GDD 50"].isna(), "Date"].tolist()
+        if missing:
+            warnings.append("Projected GDD incomplete: " + fmt_dates(missing) +
+                            ". An empty pest/bloom list on those dates does not indicate no activity.")
+        gdd_today = projection.iloc[0]["Projected cumulative GDD 50"]
+        gdd_end = projection.iloc[-1]["Projected cumulative GDD 50"]
+        gdd_end_day = projection.iloc[-1]["Date"]
+        if today.year != gdd_end_day.year:
+            warnings.append("The forecast crosses January 1; cumulative GDD resets for the new year.")
+        if projection.iloc[0].get("Status") == "Estimated • partial hour coverage":
+            warnings.append("Today's GDD is estimated from partial hourly temperature coverage.")
+    # A prior-year history is not available during the first seven days of January.
+    if recent_start.year != today.year:
+        warnings.append("Recent insect/bloom crossings from the previous calendar year are not included.")
+    else:
+        if completed is None or completed.empty:
+            warnings.append("Recent historical GDD crossings are unavailable.")
+        else:
+            expected = {recent_start - timedelta(days=1) + timedelta(days=i) for i in range(8)}
+            # Jan 1 has a known zero baseline; no prior-year Dec 31 required.
+            expected = {d for d in expected if d.year == today.year}
+            valid = set(completed.loc[completed["Cumulative GDD 50"].notna(), "Date"])
+            if expected - valid:
+                warnings.append("Some recent historical GDD crossings may be missing because the preceding totals are unavailable.")
+    if disease_note:
+        warnings.append(disease_note)
+    if screens is None:
+        warnings.append("Disease outlook unavailable. No disease alert count can be inferred.")
+        disease_count = None
+        incomplete_count = reference_count = excluded_count = None
+    elif screens.empty:
+        warnings.append("No disease library records match the selected host filter.")
+        disease_count = incomplete_count = reference_count = excluded_count = 0
+    else:
+        scoped = screens[screens["Date"].between(today,end)]
+        disease_count = int(scoped.loc[scoped["Weather screen"].isin(SIGNALS),"Model ID"].nunique())
+        incomplete_count = int(scoped.loc[scoped["Weather screen"]==INCOMPLETE,"Model ID"].nunique())
+        reference_count = int(scoped.loc[scoped["Weather screen"]==REFERENCE,"Model ID"].nunique())
+        excluded_count = int(scoped.loc[scoped["Weather screen"]==EXCLUDED,"Model ID"].nunique())
+        if incomplete_count:
+            warnings.append(f"{incomplete_count} disease screen(s) have at least one day with incomplete inputs.")
+        if reference_count:
+            warnings.append(f"{reference_count} disease(s) remain reference only; they have not been cleared by this forecast.")
+        if excluded_count:
+            warnings.append(f"{excluded_count} disease(s) excluded by the user because host/stage was marked absent.")
+    captions = {
+        "now": "Insect milestones crossed during the preceding seven days or estimated today; disease screens triggered today, including completed observation hours. Inspect susceptible plants and confirm actual presence. This is not a live observation of pests.",
+        "future": "Projected reference crossings and conditional weather signals for the following six local dates. A disease may appear in more than one row if its status changes.",
+        "blooms": "Bloom milestones use the identical GDD timeline as insect milestones. Compare dates with actual local flowering; this is a visual cross-check.",
+        "regional": "Broad regional/seasonal and host-stage guidance only; not precise GDD dates or confirmed pest activity.",
+    }
+    return {"today":today,"end":end,"host_query":host_query,"now":now_table,"future":future_table,
+            "blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
+            "gdd_today":gdd_today,"gdd_end":gdd_end,"gdd_end_day":gdd_end_day,
+            "now_pest_count":len(now_pests),"future_pest_count":len(upcoming_pests),
+            "disease_count":disease_count,"reference_count":reference_count,"incomplete_count":incomplete_count,
+            "excluded_count":excluded_count,"captions":captions}
+
+
+def _gdd(v):
+    return "Unavailable" if v is None or pd.isna(v) else f"{float(v):,.1f}"
+
+
+def _cell(value, column):
+    text = plain(value)
+    if column == "Source" and text:
+        parsed = urlparse(text)
+        if parsed.scheme in {"https","http"} and parsed.netloc:
+            return f'<a href="{escape(text,quote=True)}">Source</a>'
+    return escape(text).replace("\n","<br>")
+
+
+def printable_html(report, location, generated, source_note=""):
+    """Self-contained HTML with no scripts, remote assets or private API calls."""
+    e = escape
+    sections = [
+        ("Scout now","now","No qualifying recent/estimated-today pest milestones or disease signals in the represented data."),
+        ("Next six days","future","No qualifying projected pest milestones or disease signals in the represented data."),
+        ("Bloom indicators","blooms","No reference bloom crossings in the represented window."),
+        ("Regional guidance","regional","No matching regional advisory rows in this view."),
+    ]
+    def section(title,key,empty):
+        frame=report[key]
+        if frame.empty:
+            content="<p>"+e(empty)+"</p>"
+        else:
+            thead="<tr>"+"".join("<th>"+e(c)+"</th>" for c in frame.columns)+"</tr>"
+            body="".join("<tr>"+"".join("<td>"+_cell(v,c)+"</td>" for c,v in zip(frame.columns,row))+"</tr>"
+                         for row in frame.itertuples(index=False,name=None))
+            content="<table><thead>"+thead+"</thead><tbody>"+body+"</tbody></table>"
+        return "<section><h2>"+e(title)+"</h2><p class='note'>"+e(report["captions"][key])+"</p>"+content+"</section>"
+    source = "<p class='note'>"+e(source_note)+"</p>" if source_note else ""
+    warnings = "".join("<li>"+e(x)+"</li>" for x in report["warnings"])
+    warnings += "<li>Weather-only screens assume susceptible hosts and pathogen presence. Estimated leaf wetness is not measured on site; irrigation, canopy and substrate conditions are not observed.</li>"
+    warnings += "<li>Threshold met is a conditional scouting cue, not confirmed disease. Possible thresholds include uncertain wetness; weather advisories are provisional. Not triggered does not rule out disease. No treatment recommendation is made.</li>"
+    return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DPC Scout | Daily scouting report</title><style>
+*{box-sizing:border-box}body{font:14px/1.45 system-ui,Arial,sans-serif;color:#203537;max-width:1230px;margin:24px auto;padding:0 20px}h1{font-size:31px;margin:0;color:#17655e}h2{font-size:20px;color:#17655e;border-bottom:2px solid #b9d9d4;padding-bottom:5px}p{margin:7px 0}section{margin:22px 0}.note{font-size:12px;color:#455c60}.metrics{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.metric{flex:1;min-width:150px;border:1px solid #b9d9d4;border-left:4px solid #17655e;padding:10px}.metric strong{font-size:22px;display:block}table{width:100%;border-collapse:collapse;font-size:12px;table-layout:auto}th{background:#e2efed;text-align:left;color:#173e42}td,th{border-bottom:1px solid #dbe5e3;padding:8px;vertical-align:top;overflow-wrap:anywhere}tr:nth-child(even) td{background:#f6f9f8}a{color:#17655e}li{margin:5px 0}@media print{body{margin:0;padding:0;font-size:11pt;max-width:none}thead{display:table-header-group}tr,.metric{break-inside:avoid}h2{break-after:avoid}table{font-size:9pt}a{color:inherit}}
+</style></head><body>""" + (
+        "<h1>DPC Scout</h1><p><strong>Daily nursery scouting report</strong> — "+e(location)+"</p><p>"+
+        e(fmt_day(report["today"]))+" – "+e(fmt_day(report["end"]))+" · Generated "+e(generated)+"</p>"+
+        "<p class='note'>Host filter: "+e(report["host_query"] or "All workbook hosts")+"</p>"+
+        "<div class='metrics'><div class='metric'>Today's estimated GDD 50<strong>"+_gdd(report["gdd_today"])+"</strong></div>"+
+        "<div class='metric'>Projected GDD 50 • "+e(report["gdd_end_day"].strftime("%b %d"))+"<strong>"+_gdd(report["gdd_end"])+"</strong></div>"+
+        "<div class='metric'>Insect milestones to check now<strong>"+str(report["now_pest_count"])+"</strong></div>"+
+        "<div class='metric'>Upcoming insect milestones<strong>"+str(report["future_pest_count"])+"</strong></div>"+
+        "<div class='metric'>Diseases with weather signals<strong>"+("Unavailable" if report["disease_count"] is None else str(report["disease_count"]))+"</strong></div></div>"+source+
+        "<section><h2>Coverage and limitations</h2><ul>"+warnings+"</ul></section>"+
+        "".join(section(*s) for s in sections)+"</body></html>"
+    )

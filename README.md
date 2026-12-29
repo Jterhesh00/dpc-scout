@@ -1,89 +1,63 @@
-# DPC Scout — Step 5B disease scouting screens
+# DPC Scout — Step 6 daily scouting report
 
 ## Install
-Extract this update, upload all four files to the root of the existing
-`dpc-scout` GitHub repository, and commit to `main`.
+Extract this update and upload all four files into the root of the existing
+`dpc-scout` GitHub repository. Commit to the deployed branch (normally main).
 
-- Replace: `app.py`, `README.md`.
-- Add: `disease_models.py`, `test_disease_models.py`.
+Replace:
+- `app.py`
+- `README.md`
 
-Keep your existing `scouting.xlsx`, Step 5A `disease_library.py`,
-`moisture_weather.py`, `wetness.py`, and other existing Python files.
-No new dependencies, API key, sensors, or paid service are required.
+Add:
+- `scout_report.py`
+- `test_scout_report.py`
 
-## Verify in Streamlit
-Enter ZIP code 60010 (or exact coordinates), load local weather, open
-Diseases under Scouting outlook, and select Load disease weather.
-You should see the 7-day matrix, disease details, and supporting wetness
-tables. This is not a field-validated decision-support or treatment model.
+Keep the current `scouting.xlsx` and all existing modules, including
+`disease_models.py`, `disease_library.py`, `wetness.py`, and
+`moisture_weather.py`. This update assumes Step 5B is already installed.
+No new packages, subscriptions, database or paid AI API are required.
 
-## Interpretation
-- Threshold met: the estimated likely wetness/temperature meets a working
-  disease-specific threshold. Conditional on susceptible stock and inoculum.
-- Possible threshold: reaches the working threshold only by including
-  uncertain wetting/drying hours.
-- Weather advisory: provisional nursery cue, not a calibrated model score.
-- Not triggered: no implemented cue reached in represented hours; does not
-  establish absence of infection or pathogen.
-- Incomplete: missing relevant weather inputs or invalid required parameters.
-- Reference only: a host-specific model, stage, or other input is necessary.
-- Excluded: user selected absent host or no susceptible stage.
+## Use
+1. Enter a ZIP or exact coordinates.
+2. Choose **Generate scouting report**. The existing GDD, recent
+   disease-weather, and forecast services load together. The extra request
+   for disease weather can take a little longer on the first run; weather
+   caching remains in place.
+3. The first scouting tab is **Daily scouting report**.
+4. Optional: filter by host (literal workbook text; blooms are intentionally
+   unfiltered), adjust exclusions in Diseases and Pacific Northwest
+   production area in Regional guidance.
+5. Click **Download printable scouting report** for a self-contained
+   HTML file. Open it in a browser and print it or use Print > Save as PDF.
 
-The date matrix includes today (observed airport hours plus forecast) and
-six following local dates. History seeds events across midnight; only a
-currently active wet or other qualifying event produces a trigger. Missing
-wetness hours break estimated episodes, so prior missing hours can conceal
-a longer event. A first alert is not a diagnosis. Inspect the source and
-scouting action in the details expander.
+The report includes GDD metrics, recent/estimated-today insect reference
+crossings, upcoming crossings, disease weather cues with exact dates and
+status, bloom indicators from the same GDD calendar, and regional guidance.
+All detailed tabs remain available.
 
-### Implemented (13 of 21)
-- Apple scab: revised Mills wet-hour response, mean of wet temperature
-  extremes, interpolation between table points and up to eight hours of
-  interrupted estimated wetness. No automatic host budbreak or spore
-  availability assumption. Source: Penn State Extension,
-  https://extension.psu.edu/tree-fruit-disease-an-apple-scab-review
-- Boxwood blight: USPest v3 Appendix I temperature response and two
-  editable cultivar threshold values (56 / 160 DH), reset after six
-  dry-cue hours. Missing or frozen hours break the estimate. DPC wetness
-  cues replace the published FLLW/FoxLW method; no lesion prediction.
-  https://uspest.org/wea/Boxwood_blight_risk_model_summaryV3.pdf
-- Rose black spot: seven consecutive wet hours in editable 65–75°F
-  working band. This is a simplified weather screen, not a universal
-  response model. https://plantclinic.tamu.edu/factsheets/black-spot-of-roses/
-- Provisional advisories: Botrytis, powdery mildew, downy mildew,
-  aerial Phytophthora, cedar-apple/quince rust, bacterial leaf spot,
-  bacterial blight, Pythium root rot, Phytophthora root rot, and
-  Rhizoctonia web blight. No grape index, Wallin score, root-zone
-  measurement, or confirmed pathogen risk is implied.
-- Rust uses a default 24-hour precipitation window when blank. Bacterial
-  blight uses a default 48-hour frost lookback when blank. Sustained wind
-  is not substituted for gust; warm rain/splash is advisory only.
-  Root-zone warnings do not infer substrate temperature or moisture.
-  Native forecast precipitation totals are counted once per rolling
-  window, partial intervals are possible amounts only; station hourly
-  totals are approximate and forecast precipitation may include snow.
+## How to interpret
+The forecast is seven local calendar days, including today. Recent
+insect/bloom milestones include the previous seven days when data are
+available; a recently crossed milestone is not proof that the stage is
+still active. Disease status today includes past airport observation hours
+and the remaining forecast. Future disease rows group only matching
+statuses and retain qualifying dates. Regional advice is not date-specific.
 
-### Reference only (8)
-Fire blight, Alternaria, anthracnose, Sclerotinia white mold, brown rot,
-Septoria, maple tar spot / leaf blotch, and general fungal leaf spots.
-All remain visible with their host requirements, sources, and scouting
-guidance. The workbook values for these rows are not silently converted
-into generic weather scores. Further host/stage-specific implementation
-is needed.
+The summary uses the existing Step 5B calculations, not a new independent
+risk score or generative AI. Threshold met means the working temperature/
+wetness threshold was reached by estimated weather; not a confirmed infection.
+Weather advisories are provisional. Incomplete and reference-only models
+are not treated as cleared. Pests, bloom timing and disease screens still
+require local validation, susceptible host presence and scouting; no
+spray or pesticide recommendation is generated.
 
-## Parameter editing
-Edit the Disease Model Plan tab in the existing workbook; preserve model
-IDs and headers. The implemented working thresholds listed above use
-the relevant editable numeric cells. Unused/research-only fields are not
-automatically activated. The published Mills and boxwood temperature
-tables have fixed temperature boundaries. Re-run the app after updating
-the workbook.
+If a source fails, the report warns about affected coverage while other
+available data remain useful. A report with no triggered findings is not
+proof that insects or disease are absent.
 
-## Automated tests
-In the full repository:
-`python -m unittest discover -v`
-
-Tests cover dry/cold weather, warm/cross-midnight events, possible vs likely
-wetness, missing hours, editable thresholds, host exclusions, humidity-
-independent powdery mildew temperature cue, and non-duplicated rainfall.
-Existing weather, GDD, scouting, and library tests are also retained.
+## Tests
+From the full repository run `python -m unittest discover -v`.
+The report tests check exact milestone dates, today vs future, grouping
+without overstating daily disease status, host filtering, unavailable data
+and January resets, safe HTML export, and integration with the real workbook.
+The prior weather, GDD and disease tests still run unchanged.
