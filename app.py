@@ -27,6 +27,15 @@ st.set_page_config(page_title="DPC Scout", page_icon=str(LOGO_PATH) if LOGO_PATH
 BRAND_LOGO = logo_uri(LOGO_PATH)
 st.markdown(CSS, unsafe_allow_html=True)
 st.markdown(brand_header(BRAND_LOGO), unsafe_allow_html=True)
+st.markdown(
+    """<div role="note" style="margin:8px 0 16px;padding:12px 16px;background:#F4F0E8;
+    border:1px solid #BDB4A4;border-left:4px solid #C96C02;border-radius:8px;color:#272727;">
+    <strong style="display:block;font-size:15px;margin-bottom:4px;">Public Beta</strong>
+    <span style="font-size:14px;line-height:1.45;">DPC Scout is undergoing regional field validation.
+    Forecasts are intended to guide scouting, not diagnose disease or determine pesticide applications.
+    Verify actual plant development, pest presence, and symptoms locally.</span>
+    </div>""", unsafe_allow_html=True
+)
 DATA_PATH = BASE_PATH / "scouting.xlsx"
 
 @st.cache_data
