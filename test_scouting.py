@@ -2,6 +2,7 @@ from pathlib import Path
 import unittest
 import pandas as pd
 from scouting import load_calendar, calendar_window
+from disease_library import validate_library, EXPECTED_IDS
 
 class ScoutTests(unittest.TestCase):
     def test_workbook(self):
@@ -11,7 +12,9 @@ class ScoutTests(unittest.TestCase):
                          {"Bloom": 173, "Insect / mite": 62, "Weed": 2})
         self.assertEqual(len(data["Regional Models"]), 27)
         self.assertEqual(len(data["Regional Scouting"]), 43)
-        self.assertEqual(len(data["Disease Model Plan"]), 9)
+        library, issues = validate_library(data["Disease Model Plan"])
+        self.assertEqual(issues, [])
+        self.assertTrue(EXPECTED_IDS.issubset(set(library["Model ID"])))
         result = calendar_window(data["Phenology_Table"], 300, 100, 50)
         self.assertTrue(result["Day"].between(250, 400).all())
         self.assertTrue((result["Event Type"] == "Insect / mite").any())

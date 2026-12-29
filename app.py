@@ -10,9 +10,13 @@ from gdd import historical_gdd, historical_total, project_gdd, forecast_hour_map
 from forecasts import (calendar_crossings, host_filter, state_region_message,
                        regional_advisories, next_reference_threshold)
 
+from moisture_weather import iem_history, nws_precipitation
+from wetness import windows, make_timeline, summarize_days, wet_episodes, UNKNOWN, LIKELY, DPD_SOURCE, SOLAR_SOURCE
+from disease_library import validate_library
+
 st.set_page_config(page_title="DPC Scout", page_icon="🌿", layout="wide")
 st.title("DPC Scout")
-st.caption("Nursery pest & phenology reference • Step 4: location-based scouting forecast")
+st.caption("Nursery pest & phenology reference • Step 5A: disease weather and parameter library")
 DATA_PATH = Path(__file__).resolve().parent / "scouting.xlsx"
 
 @st.cache_data
@@ -38,6 +42,14 @@ def get_history(lat, lon, start, end):
 @st.cache_data(ttl=15 * 60, show_spinner=False)
 def get_today_station(point, local_day, forecast_hour_keys):
     return nws_today_observations(point, local_day, forecast_hour_keys)
+
+@st.cache_data(ttl=60*60, show_spinner=False)
+def get_disease_observations(point, start, end):
+    return iem_history(point,start,end)
+
+@st.cache_data(ttl=60*60, show_spinner=False)
+def get_disease_qpf(point):
+    return nws_precipitation(point)
 
 def gdd_label(value):
     return "Unavailable" if pd.isna(value) else f"{float(value):,.1f}"
@@ -159,7 +171,7 @@ with weather_tab:
         host_query = st.text_input("Optional host plant filter", placeholder="e.g. maple, Acer, boxwood", key="scout_host_filter",
                                    help="Literal text match to workbook host lists; not a complete host or taxonomy lookup.")
         pests_filtered = host_filter(pests,host_query,"Host Plant")
-        pest_view, bloom_view, region_view = st.tabs(["Insects & mites", "Bloom indicators", "Regional scouting guidance"])
+        pest_view, bloom_view, disease_view, region_view = st.tabs(["Insects & mites", "Bloom indicators", "Disease weather", "Regional scouting guidance"])
         with pest_view:
             st.caption("Inspect susceptible stock near each reference milestone. These are forecasts of developmental timing, not confirmed pests or treatment recommendations.")
             if pests_filtered.empty:
@@ -191,6 +203,101 @@ with weather_tab:
                     columns={"Name":"Bloom indicator","Latin":"Scientific name","Day":"GDD"})
                 st.dataframe(view,hide_index=True,use_container_width=True,
                              column_config={"Timing Source":st.column_config.LinkColumn(display_text="Timing source")})
+        with disease_view:
+            st.subheader("Disease weather and wetness outlook")
+            st.caption("Shared weather screen for the disease library. These are weather cues, not disease severity or confirmed measured leaf wetness.")
+            library, library_issues = validate_library(dataset["Disease Model Plan"])
+            if library_issues:
+                st.warning("Disease library needs review before models can be activated.")
+                with st.expander("Show library validation issues"):
+                    for issue in library_issues:
+                        st.write(issue)
+            else:
+                st.success(f"{len(library)} disease library records loaded. Editable parameters passed the current structural checks.")
+            location_key=(point["lat"],point["lon"],local_today.isoformat())
+            if st.button("Load disease weather (14-day history + forecast)",key="load_disease_weather",type="primary"):
+                st.session_state["_disease_weather_location"]=location_key
+            if st.session_state.get("_disease_weather_location")==location_key:
+                hist_start, obs_end, _ = windows(point,now)
+                disease_obs=None
+                archive_station=None
+                intervals=[]
+                qpf_updated=None
+                try:
+                    with st.spinner("Loading recent nearby airport weather..."):
+                        disease_obs,archive_station=get_disease_observations(point,hist_start,obs_end)
+                except WeatherError as exc:
+                    st.warning(str(exc)+" Missing history is marked unknown; the forecast remains usable.")
+                try:
+                    with st.spinner("Loading National Weather Service precipitation amounts..."):
+                        intervals,qpf_updated=get_disease_qpf(point)
+                except WeatherError as exc:
+                    st.warning(str(exc)+" Only the hourly rain wording and probability are available.")
+                try:
+                    timeline=make_timeline(hourly,disease_obs,intervals,point,now)
+                except ValueError as exc:
+                    timeline=None
+                    st.warning("Disease weather could not be prepared: "+str(exc))
+                if timeline is not None:
+                    past=timeline[timeline["Period"]=="History"]
+                    future=timeline[timeline["Period"]=="Forecast"]
+                    m1,m2,m3=st.columns(3)
+                    m1.metric("Recent weather hours",f"{int(past['Data present'].sum())} / {len(past)}")
+                    m2.metric("Forecast weather hours",f"{int(future['Data present'].sum())} / {len(future)}")
+                    m3.metric("Forecast hours with likely wetting",int(future["Wetness cue"].eq(LIKELY).sum()))
+                    if archive_station:
+                        st.caption(f"History: nearby airport {archive_station['id']} ({archive_station['miles']:.1f} miles from location) via IEM routine station reports. Forecast: local NWS grid. These are not on-site nursery measurements.")
+                    st.caption("History covers the previous 14 calendar days and completed hours today. Forecast covers the remaining hours today and the next six local calendar dates, as available.")
+                    if timeline["Wetness cue"].eq(UNKNOWN).any():
+                        st.caption("Unknown hours are shown separately, not treated as dry. Partial final days or recent station gaps are expected sometimes.")
+                    outlook=summarize_days(timeline,local_today)
+                    st.markdown("**Seven-day moisture outlook**")
+                    cols=["Date","Period","Weather hours","Assessable hours","Est. likely wet hours","Possible wet hours",
+                          "Unknown hours","Evening/night likely hours","Daytime likely hours","Longest ongoing likely run (h)","Cue"]
+                    st.dataframe(outlook[outlook["Date"]>=local_today][cols],hide_index=True,use_container_width=True)
+                    st.caption("Continuous likely wet runs carry across midnight and sunrise. The run length may include hours before the date shown. Possible wetting or slow drying is not counted as likely wet.")
+                    with st.expander("Recent 14 days of moisture and station rainfall"):
+                        st.dataframe(outlook[outlook["Date"]<local_today],hide_index=True,use_container_width=True)
+                        st.caption("Station rain sums only reported routine hourly samples; missing values stay unknown. Airport rain is not nursery rainfall and exact station accumulation intervals may differ.")
+                    st.markdown("**Estimated likely wet periods (history and forecast)**")
+                    events_wet=wet_episodes(timeline)
+                    if events_wet.empty:
+                        st.write("No continuous likely wetting period in represented hours. Possible and missing hours remain in the daily table.")
+                    else:
+                        st.dataframe(events_wet.tail(30),hide_index=True,use_container_width=True)
+                    with st.expander("NWS precipitation forecast amounts"):
+                        if not intervals:
+                            st.info("Quantitative precipitation forecast amounts are unavailable.")
+                        else:
+                            if qpf_updated:
+                                st.caption("NWS grid updated: "+str(qpf_updated))
+                            qpf_rows=[{"Starts (local)":v["start"].astimezone(ZoneInfo(point["timezone"])).strftime("%Y-%m-%d %H:%M %Z"),
+                                       "Ends (local)":v["end"].astimezone(ZoneInfo(point["timezone"])).strftime("%Y-%m-%d %H:%M %Z"),
+                                       "Duration (h)":(v["end"]-v["start"]).total_seconds()/3600,
+                                       "Total forecast precipitation (in)":v["inches"]} for v in intervals if v["end"]>obs_end]
+                            st.dataframe(pd.DataFrame(qpf_rows),hide_index=True,use_container_width=True,
+                                         column_config={"Total forecast precipitation (in)":st.column_config.NumberColumn(format="%.3f")})
+                            st.caption("Forecast accumulation amounts retain the original time interval. A 6-hour total is not six observed hourly rain values or proof of wet leaves. Precipitation may include frozen forms.")
+                    with st.expander("Inspect every hourly weather and wetness cue"):
+                        detail=timeline.drop(columns=["UTC","Date"]).copy()
+                        detail["Time"]=detail["Time"].map(lambda t:t.strftime("%Y-%m-%d %H:%M %Z"))
+                        st.dataframe(detail,hide_index=True,use_container_width=True)
+            else:
+                st.info("Select Load disease weather to test the new additional data sources. The existing GDD and insect/bloom forecasts are unchanged.")
+            with st.expander("Disease library and editable parameters"):
+                st.caption("All library rows are available for review. No disease-specific rating is enabled in this weather-foundation release. Update the disease tab in scouting.xlsx to edit model parameters.")
+                visible=library
+                if host_query and "Key hosts" in library.columns:
+                    visible=host_filter(library,host_query,"Key hosts")
+                cols=[c for c in ["Disease","Key hosts","Evidence tier","Forecast approach","Development status","Research source"] if c in visible.columns]
+                st.dataframe(visible[cols],hide_index=True,use_container_width=True,
+                             column_config={"Research source":st.column_config.LinkColumn(display_text="Research source")})
+                st.dataframe(visible,hide_index=True,use_container_width=True)
+            with st.expander("Moisture estimation rules and sources"):
+                st.markdown("""The evening dew window starts two hours before local sunset and ends at sunrise. The provisional dew cue requires air/dew-point separation within 3.6°F, RH ≥90%, wind ≤6 mph, and two consecutive candidate hours. Likely rain can occur at any hour; the hourly forecast rain wording and probability are used, and a single-hour measurable precipitation forecast can support the cue. Longer rainfall intervals remain uncertain about exact wetting time.
+
+After a likely wet period, near-saturated air and limited wind may sustain a **possible** drying extension for up to two hours. These hours do not count as likely wet. Daytime rain and overnight events are never reset merely because a day changes. The published dew-point depression approach informs the starting and drying cues, but this simpler DPC screen is not the published fuzzy-logic model and is not field validated. The app cannot observe irrigation, sheltered canopy conditions, or substrate moisture.""")
+                st.markdown(f"[IEM public airport weather archive](https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?help) · [NWS forecast API](https://www.weather.gov/documentation/services-web-api) · [Dew-point depression research]({DPD_SOURCE}) · [NOAA solar calculations]({SOLAR_SOURCE})")
         with region_view:
             st.caption("Regional advice is routed by state and broad season or crop stage. Source applicability remains visible; these are not GDD alerts.")
             pnw_area="Any / not specified"
@@ -259,7 +366,7 @@ with weather_tab:
                 with st.expander("View all historical days"):
                     st.dataframe(history, hide_index=True, use_container_width=True)
                 st.caption("Trace precipitation is shown as 0 inches and separately flagged.")
-        st.info("Scouting milestone forecasts and regional advisory filtering are connected. Disease logic and alternate regional GDD models remain under development.")
+        st.info("Scouting forecasts are connected. The disease-weather foundation is experimental; disease-specific scores and alternate regional GDD models remain under development.")
     else:
         st.info("Enter a location and select Load local weather to calculate GDD.")
     st.markdown("[NWS forecast documentation](https://www.weather.gov/documentation/services-web-api) · "
