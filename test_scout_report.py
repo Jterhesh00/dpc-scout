@@ -64,7 +64,7 @@ class ScoutReportTests(unittest.TestCase):
         self.assertEqual(r["incomplete_count"],1)
         self.assertEqual(r["excluded_count"],1)
         self.assertEqual(set(r["now"]["Finding"]),{"Recent","Today","A"})
-        self.assertEqual(set(r["future"]["Finding"]),{"Future","A","B"})
+        self.assertEqual(set(r["future"]["Finding"]),{"Future","B"})
         self.assertEqual(len(r["blooms"]),2)
         self.assertEqual(list(r["regional"]["Pest"]),["Regional pest"])
 
@@ -72,11 +72,13 @@ class ScoutReportTests(unittest.TestCase):
         r=self.report()
         a_now=r["now"].loc[r["now"]["Finding"]=="A"].iloc[0]
         self.assertIn(POSS,a_now["Type / status"])
-        a_future=r["future"].loc[r["future"]["Finding"]=="A"]
-        self.assertEqual(set(a_future["Type / status"]),{"Disease — "+MET,"Disease — "+POSS})
-        met=a_future[a_future["Type / status"]=="Disease — "+MET].iloc[0]
-        self.assertIn("Jun 12",met["When"]); self.assertIn("Jun 13",met["When"])
-        self.assertNotIn("Jun 14",met["When"])
+        self.assertNotIn("A",r["future"]["Finding"].tolist())
+        outlook=a_now["Daily outlook"]
+        self.assertIn("Wed Jun 10 — "+POSS,outlook)
+        self.assertIn("Fri Jun 12 — "+MET,outlook)
+        self.assertIn("Sat Jun 13 — "+MET,outlook)
+        self.assertIn("Sun Jun 14 — "+POSS,outlook)
+        self.assertIn("Mon Jun 15 — Unavailable",outlook)
         b=r["future"].loc[r["future"]["Finding"]=="B"].iloc[0]
         self.assertIn("Jun 11",b["When"]); self.assertIn("Jun 13",b["When"])
         self.assertNotIn("Jun 12",b["When"])
@@ -137,10 +139,10 @@ class ScoutReportTests(unittest.TestCase):
         boxwood.loc[boxwood["Date"]==TODAY,"Weather screen"]=ADVICE
         r=self.report(screens=boxwood)
         self.assertIn("Watch — highly susceptible cultivars",r["now"].iloc[-1]["Type / status"])
-        self.assertIn("Elevated risk — susceptible cultivars"," ".join(r["future"]["Type / status"]))
-        self.assertIn("Possible elevated risk"," ".join(r["future"]["Type / status"]))
+        self.assertIn("Elevated risk — susceptible cultivars"," ".join(r["now"]["Daily outlook"]))
+        self.assertIn("Possible elevated risk"," ".join(r["now"]["Daily outlook"]))
         self.assertIn('data-tone="advisory"',report_cards(r["now"],"now"))
-        self.assertIn('data-tone="threshold"',report_cards(r["future"],"future"))
+        self.assertIn('dpc-outlook-day threshold',report_cards(r["now"],"now"))
         self.assertIn("Watch — highly susceptible cultivars",printable_html(r,"Test","Test"))
 
     def test_full_workbook_integration(self):

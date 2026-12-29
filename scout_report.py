@@ -11,8 +11,9 @@ import pandas as pd
 from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED, DORMANT, STAGE_CHECK, display_status
 from crop_stage import ROOT_MODELS
 from research_advisories import STAGE_REQUIRED
+from forecasts import REFERENCE_STATUS
 
-ACTION_COLS = ["When", "Finding", "Type / status", "Host plants", "What to scout / why", "Source"]
+ACTION_COLS = ["When", "Finding", "Type / status", "Host plants", "What to scout / why", "Daily outlook", "Source"]
 BLOOM_COLS = ["Date", "Bloom indicator", "Event", "GDD 50", "Timing", "Source"]
 REGIONAL_COLS = ["Pest", "Hosts", "Advisory", "Timing / trigger", "Scouting action", "Applicability", "Source"]
 SIGNALS = (MET, POSS, ADVICE)
@@ -56,48 +57,57 @@ def _pest_actions(pests, today):
             "When": fmt_day(d), "Finding": plain(r["Name"]),
             "Type / status": "Insect / mite — " + plain(r["Timing"]),
             "Host plants": plain(r.get("Host Plant")) or "Host list unavailable",
-            "What to scout / why": reason, "Source": plain(r.get("Timing Source")),
+            "What to scout / why": reason, "Daily outlook":"", "Source": plain(r.get("Timing Source")),
             "_day": d, "_priority": 1,
         })
     return actions
 
 
 def _disease_actions(screens, today, end, signals=SIGNALS):
+    """One card per disease, with all seven date/status pairs.
+    A disease active today is shown in Scout now, including its future outlook.
+    Future-only diseases appear in Next six days. Stage verification and roots
+    use the same grouping. No stronger status is assigned to another date.
+    """
     if screens is None or screens.empty:
         return [], []
-    active = screens.loc[screens["Weather screen"].isin(signals) &
-                         screens["Date"].between(today, end)].copy()
-    current, future = [], []
-    for view, out in [(active[active["Date"] == today], current),
-                      (active[active["Date"] > today], future)]:
-        # An advisory on one day never inherits the stronger status from another.
-        for (mid, status), group in view.groupby(["Model ID", "Weather screen"], sort=False):
-            g = group.sort_values("Date")
-            first = g.iloc[0]
-            days = g["Date"].tolist()
-            what = plain(first["Scouting action"])
-            # Preserve distinct trigger dates and conditions. Distinct future
-            # days with the same reason are combined, not silently removed.
-            condition_groups = {}
-            for row in g.to_dict("records"):
-                reason = plain(row.get("Reason"))
-                stamp = plain(row.get("First trigger (local)"))
-                detail = f"{stamp}: {reason}" if stamp else reason
-                condition_groups.setdefault(detail, []).append(row["Date"])
-            details = " | ".join(
-                fmt_dates(dates) + " — " + detail
-                for detail, dates in condition_groups.items()
-            )
-            out.append({
-                "When": fmt_dates(days), "Finding": plain(first["Disease"]),
-                "Type / status": ("Root-zone check — " if mid in ROOT_MODELS else "Disease — ") + display_status(mid,status),
-                "Host plants": plain(first["Key hosts"]) or "Host list unavailable",
-                "What to scout / why": (what + " Weather: " + details).strip(),
-                "Source": plain(first.get("Research source")),
-                "_day": days[0], "_priority": {MET:0, POSS:2, ADVICE:3, STAGE_CHECK:4}[status],
-            })
-    return current, future
-
+    scope=screens.loc[screens["Date"].between(today,end)]
+    current,future=[],[]
+    priority={MET:0,POSS:2,ADVICE:3,STAGE_CHECK:4}
+    for mid,g in scope.groupby("Model ID",sort=False):
+        g=g.sort_values("Date")
+        hits=g[g["Weather screen"].isin(signals)]
+        if hits.empty: continue
+        daymap={r["Date"]:r for r in g.to_dict("records")}
+        first=hits.iloc[0]
+        days=hits["Date"].tolist()
+        is_today=today in days
+        peak=min(hits["Weather screen"],key=priority.get)
+        primary=daymap[today]["Weather screen"] if is_today else peak
+        name=plain(first["Disease"])
+        details=[]
+        outlook=[]
+        for i in range(7):
+            d=today+timedelta(days=i)
+            r=daymap.get(d)
+            label=display_status(mid,r["Weather screen"]) if r is not None else "Unavailable"
+            outlook.append(f"{d:%a %b %d} — {label}")
+            if r is None: continue
+            if r["Weather screen"] in (*SIGNALS,STAGE_CHECK):
+                reason=plain(r.get("Reason"))
+                stamp=plain(r.get("First trigger (local)"))
+                details.append(f"{fmt_day(d)} — {label}: "+(stamp+": " if stamp else "")+reason)
+        kind="Root-zone check — " if mid in ROOT_MODELS else "Disease — "
+        caption=("Today: " if is_today else "Peak forecast: ")+display_status(mid,primary)
+        # Compact Today/Peak headlines; full daily outlook preserves each actual status.
+        (current if is_today else future).append({
+            "When":fmt_dates(days),"Finding":name,"Type / status":kind+caption,
+            "Host plants":plain(first["Key hosts"]) or "Host list unavailable",
+            "What to scout / why":(plain(first["Scouting action"])+" Weather: "+" | ".join(details)).strip(),
+            "Daily outlook":"\n".join(outlook),
+            "Source":plain(first.get("Research source")),"_day":days[0],"_priority":priority[primary],
+        })
+    return current,future
 
 def _table(actions, current):
     if current:
@@ -125,7 +135,14 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         nonroots=screens[~screens["Model ID"].isin(ROOT_MODELS)]
     now_disease, future_disease = _disease_actions(nonroots, today, end)
     root_now, root_future = _disease_actions(roots,today,end)
-    verify_now, verify_future = _disease_actions(nonroots,today,end,(STAGE_CHECK,))
+    # Diseases with active signals already have a complete weekly card, which
+    # includes uncertain dates. Only verification-only diseases need a separate card.
+    active_ids=set()
+    verify_only=nonroots
+    if nonroots is not None and not nonroots.empty:
+        active_ids=set(nonroots.loc[nonroots["Date"].between(today,end)&nonroots["Weather screen"].isin(SIGNALS),"Model ID"])
+        verify_only=nonroots[~nonroots["Model ID"].isin(active_ids)]
+    verify_now, verify_future = _disease_actions(verify_only,today,end,(STAGE_CHECK,))
     stage_checks = _table(verify_now+verify_future,False)
     now_table = _table(_pest_actions(now_pests, today) + now_disease, True)
     future_table = _table(_pest_actions(upcoming_pests, today) + future_disease, False)
@@ -139,7 +156,7 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
     region_rows=[]
     if regional is not None and not regional.empty:
         for r in regional.to_dict("records"):
-            if r["Advisory status"] == "Outside approximate seasonal window":
+            if r["Advisory status"] in REFERENCE_STATUS:
                 continue
             region_rows.append({"Pest":plain(r["Pest"]), "Hosts":plain(r["Key Host Plants"]),
                                 "Advisory":plain(r["Advisory status"]), "Timing / trigger":plain(r["Timing / Trigger"]),
@@ -209,7 +226,7 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         reference_names=sorted(scoped.loc[scoped["Weather screen"]==REFERENCE,"Disease"].dropna().astype(str).unique())
         stage_required_count=int(scoped.loc[scoped["Weather screen"]==STAGE_REQUIRED,"Model ID"].nunique())
         screened_count=int(scoped.loc[~scoped["Weather screen"].isin([REFERENCE,EXCLUDED,STAGE_REQUIRED]),"Model ID"].nunique())
-        stage_check_count=int(scoped.loc[scoped["Weather screen"]==STAGE_CHECK,"Model ID"].nunique())
+        stage_check_count=len(stage_checks)
         if stage_check_count:
             model_notes.append(f"{stage_check_count} disease(s) have weather cues with uncertain susceptible tissue; see Verify host stage. These are not counted as active canopy disease signals.")
         if stage_required_count:
@@ -220,12 +237,12 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         if excluded_count:
             model_notes.append(f"{excluded_count} diseases excluded by the grower because host or susceptible tissue was marked absent.")
     captions = {
-        "now": "Insect milestones crossed during the preceding seven days or estimated today; disease screens triggered today, including completed observation hours. Inspect susceptible plants and confirm actual presence. This is not a live observation of pests.",
-        "future": "Projected reference crossings and conditional canopy disease signals for the following six local dates. Dormant-stage alerts are withheld; a disease may appear more than once if its status changes.",
-        "stage_checks": "Weather cues reached, but susceptible host stage is uncertain. Inspect actual tissue; these checks are separate from active canopy disease signals.",
+        "now": "Insect milestones crossed during the preceding seven days or estimated today; disease screens triggered today, including completed observation hours. Each disease triggering today has its full seven-day outlook here. Inspect susceptible plants and confirm actual presence.",
+        "future": "Projected insect milestones and diseases first triggering in the following six days. Diseases triggering today have a complete seven-day outlook under Scout now.",
+        "stage_checks": "Weather cues reached, but susceptible host stage is uncertain. Inspect actual tissue; these verification-only diseases are separate from active canopy disease signals. Uncertain dates for an active disease appear on its weekly card.",
         "roots": "Separate outdoor precipitation/slow dry-down checks only. Root-zone temperature, drainage, irrigation and substrate wetness are not measured. Inspect affected containers or unfrozen substrate when appropriate; this is not an infection forecast.",
         "blooms": "Bloom milestones use the identical GDD timeline as insect milestones. Compare dates with actual local flowering; this is a visual cross-check.",
-        "regional": "Broad regional/seasonal and host-stage guidance only; not precise GDD dates or confirmed pest activity.",
+        "regional": "Seasonally relevant regional checks, including routine inspections on susceptible hosts. Not precise GDD dates or confirmed pest activity.",
     }
     return {"today":today,"end":end,"host_query":host_query,"now":now_table,"future":future_table,
             "roots":root_table,"stage_checks":stage_checks,"stage_check_count":stage_check_count,"stage_note":stage_note,"blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
@@ -255,8 +272,8 @@ def printable_html(report, location, generated, source_note="", logo_data_uri=""
     e = escape
     sections = [
         ("Scout now","now","No qualifying recent/estimated-today pest milestones or disease signals in the represented data."),
-        ("Next six days","future","No qualifying projected pest milestones or disease signals in the represented data."),
-        ("Verify host stage","stage_checks","No weather-triggered stage verification cues in represented data."),
+        ("Next six days","future","No new disease outlooks or projected pest milestones in the represented data."),
+        ("Verify host stage","stage_checks","Disease outlook unavailable." if report["stage_check_count"] is None else "No weather-triggered stage verification cues in represented data."),
         ("Root-zone checks","roots","Root-zone weather checks unavailable." if report["root_count"] is None else "No root-zone weather cue in represented data."),
         ("Bloom indicators","blooms","No reference bloom crossings in the represented window."),
         ("Regional guidance","regional","No matching regional advisory rows in this view."),

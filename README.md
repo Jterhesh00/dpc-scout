@@ -1,92 +1,102 @@
-# DPC Scout — Step 8 automatic host-stage update
+# DPC Scout — Step 9 winter / weekly report / regional update
 
-## Install (on the existing Step 7.2 GitHub repository)
-Extract the ZIP locally. Upload all the extracted files to the **root** of
-the existing dpc-scout repository, and commit. Replace the existing
-app.py, crop_stage.py, disease_models.py, research_advisories.py,
-scout_report.py, dashboard_ui.py, forecasts.py and README.md. Add
-host_stage.py and test_host_stage.py. Keep scouting.xlsx, the logo, theme,
-requirements, weather, GDD and other existing files unchanged.
+## Install
+Extract this ZIP and upload **all extracted files** to the root of your
+existing Step 8 dpc-scout GitHub repository. Replace existing Python and
+README files, and add weather_batch.py and test_step9.py.
+Keep scouting.xlsx, the existing theme/logo, requirements, weather/GDD and
+other existing files. No API keys, subscriptions or database are needed.
 
-## What changes
-- Automatic stage selection remains the default. 11 stage-dependent
-  disease screens use a daily host-stage eligibility pass over independently
-  evaluated weather. No daily confirmations are required. Uncertain stages
-  with weather cues appear separately in **Verify host stage**, rather than
-  inflating the active canopy disease count. Weather-only results and
-  their dates/triggers stay visible in Diseases. A weather cue is not an
-  infection diagnosis.
-- Fire blight (Malus/Pyrus) and brown rot (Prunus) use their own reference
-  first/full bloom ranges from the existing workbook and the same local
-  annual GDD 50 timeline as insects and bloom indicators. Estimated blossom
-  windows use a provisional DPC 25 GDD lead and 14-calendar-day tail after
-  the latest full-bloom crossing. Neither is a published infection or
-  petal-fall threshold. A preceding observed cool season is required before
-  treating reference bloom timing as eligible/likely outside its window;
-  36+ observed days in a rolling 45-day period with mean <=45 F, or mean
-  <=50 F and 5 freezing minima. A freeze is NOT required. If the seasonal
-  anchor or the reference timeline is unreliable, verify the actual
-  stage when a weather cue is reached. Cultivar, low chill and regional
-  deviations, forced stock, rebloom, and late flowering can invalidate the
-  reference estimates.
-- Existing winter evidence still gates the four deciduous leaf/shoot
-  models and is also used for typical outdoor dormant-season foliar and
-  blossom stock in seven added stage-dependent advisory profiles.
-  The two general growing-season herbaceous foliage advisories and other
-  deciduous foliar screens use recent local warmth and a provisional
-  shared heat cue (14-day mean >=50 F and >=34 GDD, with a cool-season
-  anchor or mean >=55 F). This is **not** measured budbreak or a validated
-  species-level stage model.
-- Maple tar spot and sycamore anthracnose require actual expanding leaves.
-  A broad early tree bloom window plus a provisional 30-day context
-  supports scouting, but flower timing is NOT leaf-out. These weather cues
-  remain in Verify host stage unless the grower confirms the tissue.
-- Sclerotinia canopy density, flowers, irrigation and substrate moisture
-  cannot be estimated reliably from public weather. The cue remains
-  conditional until manually confirmed. Broad multi-host/evergreen and
-  root-zone screens are not suppressed by deciduous season estimates.
-- Historical "last frost date" is not used as a hard cutoff (and no new
-  climatology API is required). Observed freeze history contributes only
-  to cold-season evidence. A freeze during eligible plant growth produces
-  a separate injury cue, not a reset of GDD or crop development.
-- Under Host filter and crop stage, optional specific observed stages
-  override the automatic or general woody stage estimate. An explicit
-  disease exclusion wins. Override/exclusion widgets reset each new local
-  date. Green woody tissue alone does not establish open bloom or young
-  leaf expansion. Verify actual host presence; no inventory database.
-- The agreed GDD explanation appears in the app and printable report:
-  Growing degree days are calculated using local weather conditions.
-  Scouting predictions are based on established phenology calendars and
-  regional pest research. Use local bloom indicators to verify developmental
-  timing. Regional model calibration remains a research limitation.
+## Changes
+### Mild-winter outdoor deciduous eligibility
+The original cold-season gate remains. A second provisional route considers
+short approximate astronomical daylight (<=11.25 h), 36+ completed days
+in the recent 45-day history, sustained cool-season mean <=50 F, OR seasonal
+mean <=56 F with an observed drop of at least 8 F compared with the preceding
+45 days. The recent 14-day mean must be <=58 F with at least 12 represented
+days, and target-day temperatures must be available. The mild route is used
+Nov–Feb, with a provisional 75 GDD spring release safeguard in Jan–Feb.
+Repeated freezing is not required. Weather history may extend 90 days into
+the previous year **for stage evidence only**; annual GDD still resets Jan 1.
+The estimates do not establish leaf drop, chilling completion or budbreak.
+Override based on real stock. Early tree bloom cues inform the reference
+window; maple has a separate bloom proxy, and no sycamore leaf-out data
+are available. In mild winters broad herbaceous crops remain uncertain
+unless specifically confirmed, and a specific bloom window can supersede a
+general mild-winter estimate. Evergreen and root-zone weather checks are
+not suppressed. Pseudomonas twig/canker disease is not ruled out by the
+young-shoot stage gate.
 
-## Sources and validation limits
-Ohio State Phenology Calendar is the reference source of the workbook's
-first/full bloom milestones:
-https://weather.cfaes.osu.edu/gdd/gdd2new.asp?fill=all
-Red maple flowers generally precede vegetative budbreak:
-https://research.fs.usda.gov/silvics/red-maple
-Apple scab is a green-tissue susceptible-stage disease:
-https://extension.psu.edu/tree-fruit-disease-an-apple-scab-review
-Freeze-related bacterial injury is not synonymous with dormancy:
-https://pnwhandbooks.org/node/3714/print
-All disease weather thresholds and original research links are unchanged
-from Step 7.2. Regional applicability, model assumptions, no local
-observations and absent leaf-out/leaf-drop/chilling information remain
-important limitations. This is not a validated nationwide phenology model.
+Physiological basis (not validation of the numerical DPC thresholds):
+https://extension.illinois.edu/blogs/good-growing/2024-03-01-how-does-warm-winter-weather-affect-plants
 
-## Suggested live testing before public release
-1. Winter in Illinois and McMinnville TN: compare estimated dormant stage,
-   raw weather alerts and withheld deciduous scouting signals. Boxwood and
-   root-zone checks remain separate.
-2. Try Gulf Coast and Pacific Northwest locations. Verify that a lack of
-   freezing does not create a universal dormant classification.
-3. During spring, compare actual Malus/Pyrus and Prunus bloom to the app.
-   Check separate early leaf and dense-canopy cues when applicable.
-4. Select a specific actual stage override and ensure only the intended
-   profile is enabled; explicit exclusions still take precedence.
-5. Review the report cards, tables and download/print layout. Verify all
-   weather and annual GDD numbers match the preceding version.
+### Downy mildew
+The existing 50–68 F / 90% RH / six-hour cool humid-night workbook screen
+is unchanged as a provisional weather cue. Different ornamental hosts
+and downy mildew pathogens have different requirements. A cue now routes
+to Verify host stage unless the grower confirms actual susceptible green
+foliage. Verify actual leaf wetting, hosts and symptoms. This is not a
+validated host-specific infection model, and it is not DOWNCAST.
+https://ipm.ucanr.edu/agriculture/floriculture-and-ornamental-nurseries/downy-mildew/
 
-75 local automated tests passed using the full previously assembled app and workbook.
-The private deployed Streamlit site still needs a live check after upload.
+### Weekly disease outlook
+One card per disease across the seven-day report, including root and
+verification-only diseases. Active today -> Scout now; future-only ->
+Next six days. The headline labels today's status or the peak forecast,
+while the date-specific cells preserve each day's result. Unknown is not
+"No cue." A disease with active and verify-stage days shows both in the
+same card; verification-only diseases appear in a collapsed optional
+section. Details retain each triggered date, weather result and underlying
+stage information. Tables and printed reports include the daily outlook.
+The full daily disease matrix and raw weather-only results are unchanged.
+
+### Regional pest guidance
+The existing broad workbook timing is retained, with provisional month
+windows added to six PNW spring/active-growth pests. Deciduous growth-stage
+pests also consider the likely woody stage. Dormant scale inspections,
+seasonal silverspotted tiger moth and routine inspections remain possible.
+The West-of-Cascades / inland screen automatically uses a broad longitude
+band: <=-122.2 west, >=-120.2 inland, or user confirmation in between; Idaho
+is inland. **Not a precise geographic boundary**; change the production area
+in Regional when necessary. Subregion-uncertain, stage-ineligible, or
+out-of-season rows remain available by including reference entries there;
+they are not daily recommendations.
+Granulate ambrosia beetle uses the workbook's early-season warm-spell cue
+(two successive forecast daily highs >=68 F), not a calibrated flight model.
+No alternate regional GDD thresholds have been activated.
+https://agsci.oregonstate.edu/sites/agscid7/files/horticulture/osu-nursery-greenhouse-and-christmas-trees/pnw2271992.pdf
+
+### Loading / usability
+Main report shows progress while requesting air and disease weather.
+Previously computed insect and bloom milestones are shown while moisture
+data are pending. Independent NWS forecast and ACIS history requests run
+concurrently; nearby hourly history and quantitative precipitation run
+concurrently in a second phase. Separate bounded in-memory public weather
+cache entries are reused by location and period (forecast 1 h, daily
+history 3 h, recent disease history/QPF 1 h); failed requests are not
+cached, and successful inputs are not discarded if another source fails.
+No Streamlit calls on background workers. The final report remains
+conditional on available inputs. Timings still depend on the public APIs.
+The cream/charcoal/sage/orange branding remains; includes a cream and
+charcoal fallback for deployments where the custom theme wasn't applied.
+
+## Testing
+83 local automated tests passed on the assembled Step 9 repository
+including the existing workbook. New tests cover synthetic Mobile-like
+and Portland-like cool seasons without freezing, subtropical/warming cases,
+stage overrides, downy mildew verification, regional season/area routing,
+one card per disease, concurrent source requests, cache isolation and
+failure recovery. These synthetic tests do not validate this week's actual
+weather forecast or measured plant development. Streamlit itself is not
+installed in the local testing environment, so the deployed interface and
+live API timing still require a smoke test after upload.
+
+Suggested smoke tests:
+- Mobile AL 36608; Portland OR 97201: inspect the new stage evidence,
+  verify-only cases and applicable regional guidance.
+- Vineyard CA 95829: check weekly boxwood severity and inspect Weather trigger.
+- Miami FL 33186: no blanket winter gate due to day length or January alone.
+- Switch among these ZIPs and back; verify visible progress, correct location
+  and available data when any source is slow or unavailable.
+- Try actual observed susceptible stage overrides; check that the workbook's
+  host data and GDD/bloom calculations agree with Step 8.

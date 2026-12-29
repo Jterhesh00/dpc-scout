@@ -18,6 +18,7 @@ STAGE_REQUIREMENTS = {
     "ROSE_BLACK_SPOT": "Rose — green susceptible foliage",
     "GYMNOSPORANGIUM_RUST": "Susceptible deciduous rust hosts — green tissue",
     "BACTERIAL_BLIGHT": "Susceptible woody hosts — young green shoots",
+    "DOWNY_MILDEW": "Downy-mildew-susceptible host — actual active green foliage",
     **{mid: p["stage"] for mid,p in PROFILES.items()},
 }
 BLOOM_HOSTS = {"FIRE_BLIGHT": ("malus", "pyrus"), "BROWN_ROT": ("prunus",)}
@@ -102,6 +103,7 @@ def estimate_host_stages(events, completed, projection, history, timeline,
     base=season_stages.set_index("Date").to_dict("index")
     bounds={mid:_bloom_bounds(events,genera) for mid,genera in BLOOM_HOSTS.items()}
     spring_bounds=_bloom_bounds(events,("acer","malus","pyrus"))
+    maple_bounds=_bloom_bounds(events,("acer",))
     rows=[]
     for i in range(7):
         d=today+timedelta(days=i)
@@ -113,6 +115,7 @@ def estimate_host_stages(events, completed, projection, history, timeline,
         growing=(days>=12 and mean is not None and h is not None and
                  mean>=50 and h>=34 and (anchors[d.year] or mean>=55))
         cold=season.get("Deciduous stage") in DORMANCY_STATES
+        mild_cold=cold and str(season.get("Stage reason","")).startswith("Provisional mild-winter")
         low=actual_and_forecast.get(d,{}).get("low")
         freeze=("Air minimum ≤32°F; check exposed sensitive growth" if low is not None and low<=32
                 else "No freeze cue in represented daily temperatures" if low is not None else "Daily minimum unavailable")
@@ -125,7 +128,9 @@ def estimate_host_stages(events, completed, projection, history, timeline,
                 label,eligibility,reason=MANUAL_ABSENT,ABSENT,"Grower selected leafless outdoor deciduous woody stock; specific stage confirmation overrides this setting."
             elif mode==ACTIVE and mid in DECIDUOUS_TARGETS:
                 label,eligibility,reason="Grower-selected green woody tissue",PRESENT,"Grower reports green deciduous tissue; confirm the particular host and vulnerable stage."
-            elif mode==AUTO and cold and mid!="SCLEROTINIA":
+            elif mode==AUTO and cold and mid not in {"SCLEROTINIA","DOWNY_MILDEW"} and not (mild_cold and mid in HERBACEOUS) and not (
+                    mid in BLOOM_HOSTS and d.month in {1,2,3,4,5,6} and h is not None
+                    and bounds[mid] is not None and h>=max(0,bounds[mid][0]-BLOOM_LEAD_GDD)):
                 label,eligibility,reason=DORMANT_EST,ABSENT,season.get("Stage reason","Strong local cold-season evidence.")+" Applies to typical unprotected outdoor stock; verify retained foliage, forced crops or unusual cultivars."
             elif mid in BLOOM_HOSTS:
                 b=bounds[mid]
@@ -151,17 +156,21 @@ def estimate_host_stages(events, completed, projection, history, timeline,
             elif mid in EARLY_LEAVES:
                 # No leaf-out dates in workbook; bloom and warmth are supporting
                 # cues only. Never equate red maple flowering with leaf-out.
-                if growing and spring_bounds is not None:
-                    first,last=spring_bounds
+                support_bounds=maple_bounds if mid=="TAR_SPOT" else spring_bounds
+                if growing and support_bounds is not None:
+                    first,last=support_bounds
                     crossed=_crossing(heat,d.year,last,d)
                     if h>=first and (h<=last or (crossed is not None and (d-crossed).days<=30)):
                         label=EARLY_EST
-                    reason=f"Local heat {h:.1f} GDD and 14-day mean {mean:.1f}°F. Tree bloom reference {first:g}–{last:g} GDD, plus provisional 30-day spring context. There is no {('sycamore' if mid=='ANTHRACNOSE' else 'maple')} leaf-out date in the calendar; inspect actual expanding leaves."
+                    reason=f"Local heat {h:.1f} GDD and 14-day mean {mean:.1f}°F. {'Maple' if mid=='TAR_SPOT' else 'Early tree'} bloom reference {first:g}–{last:g} GDD, plus provisional 30-day spring context. There is no {('sycamore' if mid=='ANTHRACNOSE' else 'maple')} leaf-out date in the calendar; inspect actual expanding leaves."
                 else:
                     reason="New leaf expansion is not established from local heat/bloom history. Inspect actual young leaves before acting."
+            elif mid=="DOWNY_MILDEW":
+                reason=("Cool humid-night weather cue only. Rose, impatiens, coleus and other downy mildews are host/pathogen-specific; "
+                        "verify actual susceptible green foliage and leaf wetting. No common infection threshold or ornamental DOWNCAST score.")
             elif mid=="SCLEROTINIA":
                 reason="Canopy density, flowers, irrigation and media moisture cannot be inferred from ZIP weather. Check actual dense or flowering canopy only when the weather cue is reached."
-            elif mode!=MIXED and growing and (mid in HERBACEOUS or mid in DECIDUOUS_TARGETS):
+            elif mode!=MIXED and growing and not (mild_cold and mid in HERBACEOUS) and (mid in HERBACEOUS or mid in DECIDUOUS_TARGETS):
                 label,eligibility,reason=ACTIVE_EST,PRESENT,f"Local 14-day mean {mean:.1f}°F and {h:.1f} GDD 50 support seasonal growth. Not a host-specific budbreak observation; verify susceptible green tissue."
             rows.append(dict(zip(COLS,(d,mid,requirement,label,eligibility,reason,freeze))))
     return pd.DataFrame(rows,columns=COLS)

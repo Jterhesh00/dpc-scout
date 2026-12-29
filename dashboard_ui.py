@@ -16,6 +16,8 @@ PALE_ORANGE="#F7E8D5"
 
 CSS=r"""
 <style>
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"]{background-color:#DDD6C8!important;color:#272727;}
+[data-testid="stBaseButton-primary"],button[kind="primary"],button[kind="primaryFormSubmit"]{background:#272727!important;color:#F4F0E8!important;border-color:#272727!important;}
 .dpc-brand,.dpc-metric,.dpc-day,.dpc-card,.dpc-empty{
   color:#272727;box-sizing:border-box;
 }
@@ -39,7 +41,7 @@ CSS=r"""
 .dpc-day .day-temp span{font-size:13px;color:#514C43;}
 .dpc-day .day-gdd{font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums;}
 .dpc-day .day-status{font-size:11px;color:#514C43;line-height:1.28;margin-top:6px;overflow-wrap:anywhere;}
-.dpc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin:7px 0 14px;align-items:start;}
+.dpc-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:12px;margin:7px 0 14px;align-items:start;}
 .dpc-card{background:#F4F0E8;border:1px solid #BDB4A4;border-radius:11px;padding:14px 16px;min-width:0;border-top:3px solid #81796B;overflow-wrap:anywhere;}
 .dpc-card[data-tone="threshold"]{border-top-color:#C96C02;}
 .dpc-card[data-tone="possible"]{border-top:3px dashed #C96C02;}
@@ -56,6 +58,12 @@ CSS=r"""
 .dpc-card p{font-size:14px;line-height:1.45;margin:6px 0;color:#272727;}
 .dpc-card .dpc-host{font-size:13px;color:#514C43;}
 .dpc-card .dpc-host b{color:#272727;}
+.dpc-outlook{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:10px 0;}
+.dpc-outlook-day{border:1px solid #BDB4A4;border-radius:5px;padding:5px 6px;font-size:11px;line-height:1.25;background:#EEE8DC;min-width:0;}
+.dpc-outlook-day b{display:block;font-size:11px;margin-bottom:2px;}
+.dpc-outlook-day.threshold{background:#F4E3CC;border-color:#C96C02;}
+.dpc-outlook-day.possible{background:#F7E8D5;border:1px dashed #C96C02;}
+.dpc-outlook-day.advisory{background:#E5EBDF;border-color:#A7B9A2;}
 .dpc-card details{font-size:13px;line-height:1.45;margin-top:10px;padding:8px 0 0;border-top:1px solid #D1C9BA;}
 .dpc-card summary{cursor:pointer;font-weight:650;color:#272727;}
 .dpc-card details p{font-size:13px;line-height:1.45;}
@@ -144,13 +152,35 @@ def _tone(key,status):
     if "Weather advisory" in status or "Watch — highly susceptible cultivars" in status or key=="regional":return "advisory"
     return "neutral"
 
-def _card(title,when,status,host,action,detail,source,key):
+def _outlook(value):
+    if not value:return ""
+    abbreviations={
+        "Elevated risk — susceptible cultivars":"Elevated",
+        "Possible elevated risk — susceptible cultivars":"Poss. elevated",
+        "Watch — highly susceptible cultivars":"Watch",
+        "Weather advisory":"Advisory",
+        "Threshold met":"Threshold",
+        "Possible threshold":"Possible",
+        "Dormant / stage not met":"Stage not met",
+        "Weather cue — verify stage":"Verify stage",
+        "Not triggered":"No cue",
+    }
+    cells=[]
+    for line in value.splitlines():
+        day,sep,status=line.partition(" — ")
+        if not sep:continue
+        tone=_tone("",status)
+        cells.append(f'<div class="dpc-outlook-day {tone}" title="{_e(status)}"><b>{_e(day)}</b>{_e(abbreviations.get(status,status))}</div>')
+    return '<div class="dpc-outlook" aria-label="Seven-day weather scouting outlook">'+"".join(cells)+"</div>"
+
+
+def _card(title,when,status,host,action,detail,source,key,outlook=""):
     tone=_tone(key,status)
     head=f'<div class="dpc-card-head"><span class="dpc-when">{_e(when)}</span><span class="dpc-tag {tone}">{_e(status)}</span></div>'
     host_line=f'<p class="dpc-host"><b>Hosts:</b> {_e(host)}</p>' if host else ""
     action_line=f'<p>{_e(action)}</p>' if action else ""
     detail_line=f'<details><summary>Weather trigger</summary><p>{_e(detail)}</p></details>' if detail else ""
-    return f'<article class="dpc-card" data-tone="{tone}">'+head+f'<h3>{_e(title)}</h3>'+host_line+action_line+detail_line+_source_link(source)+"</article>"
+    return f'<article class="dpc-card" data-tone="{tone}">'+head+f'<h3>{_e(title)}</h3>'+host_line+action_line+_outlook(outlook)+detail_line+_source_link(source)+"</article>"
 
 def report_cards(frame,key):
     """All rows are presented; no silent truncation or re-ranking."""
@@ -162,7 +192,7 @@ def report_cards(frame,key):
             if " Weather: " in action:
                 action,detail=action.split(" Weather: ",1)
             out.append(_card(_text(r["Finding"]),_text(r["When"]),_text(r["Type / status"]),
-                             _text(r["Host plants"]),action,detail,r.get("Source"),key))
+                             _text(r["Host plants"]),action,detail,r.get("Source"),key,_text(r.get("Daily outlook"))))
         elif key=="blooms":
             status=_text(r["Timing"])
             action=f"{_text(r['Event'])} · {_num(r['GDD 50'])} GDD 50"

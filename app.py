@@ -8,16 +8,17 @@ from weather import (WeatherError, lookup_zip, validate_point, nws_point,
                      nws_hourly, summarize_forecast, acis_history, nws_today_observations)
 from gdd import historical_gdd, historical_total, project_gdd, forecast_hour_map, expected_hours
 from forecasts import (calendar_crossings, host_filter, state_region_message,
-                       regional_advisories, next_reference_threshold)
+                       regional_advisories, next_reference_threshold, infer_pnw_area, daily_regional)
 
 from moisture_weather import iem_history, nws_precipitation
 from wetness import windows, make_timeline, summarize_days, wet_episodes, UNKNOWN, LIKELY, DPD_SOURCE, SOLAR_SOURCE
 from disease_library import validate_library
 from disease_models import evaluate_diseases, ORDER, MET, POSS, ADVICE, INCOMPLETE, CLEAR, REFERENCE, EXCLUDED, DORMANT, STAGE_CHECK, display_status, BOXWOOD_LABELS
 from research_advisories import PROFILES, STAGE_REQUIRED, enrich_library
-from crop_stage import OPTIONS, AUTO, LEAFLESS, ACTIVE, MIXED, DORMANCY_STATES, estimate_stages, apply_stage_gate, ROOT_MODELS, SEASON_HISTORY_DAYS
+from crop_stage import OPTIONS, AUTO, LEAFLESS, ACTIVE, MIXED, DORMANCY_STATES, estimate_stages, apply_stage_gate, ROOT_MODELS, SEASON_HISTORY_DAYS, STAGE_HISTORY_DAYS
 from host_stage import (estimate_host_stages, apply_host_stages, STAGE_REQUIREMENTS, PRESENT)
 from scout_report import build_report, printable_html, fmt_dates
+from weather_batch import WeatherCache
 from dashboard_ui import CSS, logo_uri, brand_header, metric_grid, forecast_grid, report_cards, empty_state, CHARCOAL, SAGE
 
 BASE_PATH = Path(__file__).resolve().parent
@@ -40,25 +41,13 @@ def get_zip_point(zip_code):
 def get_point_v3(lat, lon):
     return nws_point(lat, lon)
 
-@st.cache_data(ttl=60 * 60, show_spinner=False)
-def get_forecast(point):
-    return nws_hourly(point)
+@st.cache_resource
+def weather_cache():
+    return WeatherCache(max_entries=160)
 
-@st.cache_data(ttl=3 * 3600, show_spinner=False)
-def get_history(lat, lon, start, end):
-    return acis_history(lat, lon, start, end)
-
-@st.cache_data(ttl=15 * 60, show_spinner=False)
+@st.cache_data(ttl=15 * 60, show_spinner=False, max_entries=128)
 def get_today_station(point, local_day, forecast_hour_keys):
     return nws_today_observations(point, local_day, forecast_hour_keys)
-
-@st.cache_data(ttl=60*60, show_spinner=False)
-def get_disease_observations(point, start, end):
-    return iem_history(point,start,end)
-
-@st.cache_data(ttl=60*60, show_spinner=False)
-def get_disease_qpf(point):
-    return nws_precipitation(point)
 
 def gdd_label(value):
     return "Unavailable" if pd.isna(value) else f"{float(value):,.1f}"
@@ -109,31 +98,31 @@ with weather_tab:
         place = ", ".join(x for x in [point["city"], point["state"]] if x)
         st.subheader(place or location_label)
         st.caption(f"{location_label} · {point['lat']:.4f}, {point['lon']:.4f} · {point['timezone']}")
-        hourly = history = None
-        updated = None
-        forecast_error = history_error = station_error = None
-        try:
-            with st.spinner("Loading NWS hourly forecast..."):
-                hourly, updated = get_forecast(point)
-        except WeatherError as exc:
-            forecast_error = str(exc)
-        try:
-            with st.spinner("Loading ACIS daily temperatures..."):
-                history = get_history(point["lat"], point["lon"], start, end)
-        except WeatherError as exc:
-            history_error = str(exc)
-
-        # Keep Jan 1 annual GDD history independent of the prior-year
-        # cold-season context. Only fetch the extra days when needed.
-        stage_history=history
-        prior_start=local_today-timedelta(days=SEASON_HISTORY_DAYS)
+        progress=st.empty()
+        progress.info("Loading local forecast and seasonal temperature history…")
+        loc_key=(point["lat"],point["lon"],point["timezone"],point.get("hourly_url"),point.get("stations_url"))
+        cache=weather_cache()
+        # Current year history remains separate from previous-year context.
+        prior_start=local_today-timedelta(days=STAGE_HISTORY_DAYS)
+        jobs={
+            "forecast":(("forecast",loc_key),3600,nws_hourly,(point,)),
+            "history":(("history",loc_key,start,end),10800,acis_history,(point["lat"],point["lon"],start,end)),
+        }
         if prior_start<start:
-            try:
-                with st.spinner("Loading previous-year cold-season context..."):
-                    previous=get_history(point["lat"],point["lon"],prior_start,start-timedelta(days=1))
-                stage_history=pd.concat([previous,history],ignore_index=True) if history is not None else previous
-            except WeatherError:
-                st.caption("Previous-year cold-season context unavailable; actual crop stage may need confirmation.")
+            jobs["previous"]=(("history",loc_key,prior_start,start-timedelta(days=1)),10800,acis_history,
+                              (point["lat"],point["lon"],prior_start,start-timedelta(days=1)))
+        weather_values,weather_errors=cache.batch(jobs)
+        hourly,updated=weather_values.get("forecast",(None,None))
+        history=weather_values.get("history")
+        forecast_error=weather_errors.get("forecast")
+        history_error=weather_errors.get("history")
+        station_error=None
+        previous=weather_values.get("previous")
+        stage_history=(pd.concat([previous,history],ignore_index=True) if previous is not None and history is not None
+                       else previous if previous is not None else history)
+        if "previous" in weather_errors:
+            st.caption("Previous-year seasonal context unavailable; actual crop stage may need confirmation.")
+        progress.info("Local weather received. Calculating degree days and checking today's observations…")
         completed = historical_gdd(history) if history is not None else None
         total = historical_total(completed)
         if local_today == start:
@@ -197,8 +186,19 @@ with weather_tab:
         screens = None
         timeline = None
         archive_station = None
-        disease_warnings = []
-        stages=estimate_stages(None,projection,local_today,stage_mode,history=stage_history)
+        disease_warnings = [message for message in (forecast_error,history_error) if message]
+        progress.info("GDD and calendar ready. Loading recent moisture and rainfall weather for disease scouting…")
+        with report_view:
+            report_pending=st.empty()
+            with report_pending.container():
+                st.info(f"Insect milestones identified: {len(pests_filtered)} · Bloom milestones: {len(blooms)}. Disease weather is still loading.")
+                if not pests_filtered.empty:
+                    st.dataframe(pests_filtered[["Milestone date","Name","Event","Day","Host Plant"]],
+                                 hide_index=True,use_container_width=True)
+                if not blooms.empty:
+                    st.dataframe(blooms[["Milestone date","Name","Event","Day"]],
+                                 hide_index=True,use_container_width=True)
+        stages=estimate_stages(None,projection,local_today,stage_mode,history=stage_history,latitude=point["lat"])
         host_stages=None
         with pest_view:
             st.caption("Inspect susceptible stock near each reference milestone. These are forecasts of developmental timing, not confirmed pests or treatment recommendations.")
@@ -249,18 +249,20 @@ with weather_tab:
             archive_station=None
             intervals=[]
             qpf_updated=None
-            try:
-                with st.spinner("Loading recent nearby airport weather..."):
-                    disease_obs,archive_station=get_disease_observations(point,hist_start,obs_end)
-            except WeatherError as exc:
-                disease_warnings.append("Recent disease-weather history unavailable; missing hours are not treated as dry.")
-                st.warning(str(exc)+" Missing history is marked unknown; the forecast remains usable.")
-            try:
-                with st.spinner("Loading National Weather Service precipitation amounts..."):
-                    intervals,qpf_updated=get_disease_qpf(point)
-            except WeatherError as exc:
-                disease_warnings.append("Quantitative precipitation forecast unavailable; rain-based screens may be incomplete.")
-                st.warning(str(exc)+" Only the hourly rain wording and probability are available.")
+            disease_jobs={
+                "recent hourly history":(("iem",loc_key,hist_start,obs_end),3600,iem_history,(point,hist_start,obs_end)),
+                "precipitation forecast":(("qpf",loc_key),3600,nws_precipitation,(point,)),
+            }
+            disease_values,disease_errors=cache.batch(disease_jobs)
+            disease_obs,archive_station=disease_values.get("recent hourly history",(None,None))
+            intervals,qpf_updated=disease_values.get("precipitation forecast",([],None))
+            if "recent hourly history" in disease_errors:
+                disease_warnings.append("Recent disease-weather history unavailable; missing hours are not treated as dry. "+disease_errors["recent hourly history"])
+                st.warning(disease_errors["recent hourly history"]+" Missing history is marked unknown; the forecast remains usable.")
+            if "precipitation forecast" in disease_errors:
+                disease_warnings.append("Quantitative precipitation forecast unavailable; rain-based screens may be incomplete. "+disease_errors["precipitation forecast"])
+                st.warning(disease_errors["precipitation forecast"]+" Only the hourly rain wording and probability are available.")
+            progress.info("Weather checks complete. Evaluating host stages and building the seven-day report…")
             try:
                 timeline=make_timeline(hourly,disease_obs,intervals,point,now)
             except ValueError as exc:
@@ -268,11 +270,11 @@ with weather_tab:
                 disease_warnings.append("Hourly disease-weather timeline could not be prepared.")
                 st.warning("Disease weather could not be prepared: "+str(exc))
             if timeline is not None:
-                stages=estimate_stages(timeline,projection,local_today,stage_mode,history=stage_history)
+                stages=estimate_stages(timeline,projection,local_today,stage_mode,history=stage_history,latitude=point["lat"])
                 host_stages=estimate_host_stages(events,completed,projection,stage_history,timeline,stages,
                                                 local_today,stage_mode,stage_confirmed)
                 with st.expander("Estimated host stages and supporting weather",expanded=False):
-                    st.caption("Local 14-/45-day temperature history supports dormant or growing-season cues. First/full bloom use the same GDD calendar as the insect and bloom tabs. There is no measured budbreak, petal fall, leaf-drop or last-frost cutoff. Any provisional DPC buffer is identified in the evidence; use actual host stages when available.")
+                    st.caption("Local 14-/45-/90-day temperature trends and approximate daylight support dormant or growing-season cues, including sustained cool winters with no freeze. First/full bloom use the same GDD calendar as the insect and bloom tabs. There is no measured budbreak, petal fall, leaf-drop or last-frost cutoff. Any provisional DPC buffer is identified in the evidence; use actual host stages when available.")
                     display_stages=host_stages.copy()
                     st.dataframe(display_stages,hide_index=True,use_container_width=True,
                                  column_config={"Stage evidence":st.column_config.TextColumn(width="large")})
@@ -341,6 +343,8 @@ with weather_tab:
                             st.write("**Model limitations:** "+str(item["Model-specific rule / limitations"]))
                             st.write("**Host/environment requirements:** "+str(item["Environmental / host requirements"]))
                             st.markdown("[Research source]("+str(item["Research source"])+")")
+                            if item["Model ID"]=="DOWNY_MILDEW":
+                                st.markdown("[Host-specific downy mildew guidance](https://ipm.ucanr.edu/agriculture/floriculture-and-ornamental-nurseries/downy-mildew/)")
                             selected_display=selected.copy()
                             for status_col in ("Weather screen","Weather-only result"):
                                 selected_display[status_col]=selected_display[status_col].map(lambda status:display_status(item["Model ID"],status))
@@ -401,15 +405,20 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
             st.caption("Regional advice is routed by state and broad season or crop stage. Source applicability remains visible; these are not GDD alerts.")
             pnw_area="Any / not specified"
             if point.get("state") in {"OR","WA","ID"}:
-                pnw_area=st.selectbox("Pacific Northwest production area",["Any / not specified","West of Cascades","Inland / east of Cascades"],key="regional_pnw_area")
-            local=regional_advisories(dataset["Regional Scouting"],point.get("state",""),local_today,pnw_area)
+                automatic_area=infer_pnw_area(point.get("state",""),point.get("lon"))
+                choice=st.selectbox("Pacific Northwest production area",["Automatic (approximate)","West of Cascades","Inland / east of Cascades","Any / not specified"],
+                                    key="regional_pnw_area_"+str(point["lat"])+"_"+str(point["lon"]))
+                pnw_area=automatic_area if choice=="Automatic (approximate)" else choice
+                st.caption("Production area: "+pnw_area+". Automatic routing uses a broad coordinate band, not the precise Cascade crest; override in transition areas.")
+            local=regional_advisories(dataset["Regional Scouting"],point.get("state",""),local_today,pnw_area,
+                                      season_stages=stages,projection=projection)
             local=host_filter(local,host_query,"Key Host Plants")
             if local.empty:
                 st.write("No regional reference rows match this state and host filter. The separate Regional reference tab contains all regional research.")
             else:
-                show_all=st.checkbox("Include seasonal entries outside this week's approximate month window",key="regional_show_all")
-                visible=local if show_all else local[local["Advisory status"]!="Outside approximate seasonal window"]
-                st.caption("Month windows are deliberately broad. Routine and host-stage checks are not predictions of current pest activity.")
+                show_all=st.checkbox("Include reference entries outside this week’s season, stage or verified production area",key="regional_show_all")
+                visible=local if show_all else daily_regional(local)
+                st.caption("Broad pest-specific season windows and crop-stage cues are used; routine inspections stay separate from developmental forecasts.")
                 if visible.empty:
                     st.write("No regional advisory rows match this week. Expand the seasonal view to see all state-matched records.")
                 else:
@@ -418,6 +427,8 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
                                  column_config={"Research Source":st.column_config.LinkColumn(display_text="Source")})
             st.caption("The 27 alternate regional GDD model records remain in research/validation status. They are not compared with the Ohio GDD 50 accumulation.")
         with report_view:
+            report_pending.empty()
+            progress.empty()
             if timeline is not None:
                 report_hours=timeline[timeline["Date"]>=local_today]
                 unknown_count=int(report_hours["Wetness cue"].eq(UNKNOWN).sum())
@@ -448,7 +459,7 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
                 ("Upcoming insect milestones",report["future_pest_count"],"",False),
                 ("Canopy disease signals","Unavailable" if report["disease_count"] is None else report["disease_count"],"",False),
                 ("Root-zone checks","Unavailable" if report["root_count"] is None else report["root_count"],"",False),
-                ("Verify host stage","Unavailable" if report["stage_check_count"] is None else report["stage_check_count"],"",False),
+                ("Verify host stage","Unavailable" if report["stage_check_count"] is None else report["stage_check_count"],"Verification-only diseases",False),
                 ("Bloom milestones",len(report["blooms"]),"",False),
             ]),unsafe_allow_html=True)
             if dormant_days:
@@ -493,14 +504,13 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
                 st.caption("High/low temperatures are derived from available forecast and station hours. Missing values are shown as —. Day and annual GDD use the same underlying projection as the scouting calendar.")
             sections=[
                 ("Scout now","now","No qualifying recent/estimated-today insect milestones or disease signals in the represented data."),
-                ("Next six days","future","No qualifying projected insect milestones or disease signals in the represented data."),
-                ("Verify host stage","stage_checks","No weather-triggered stage verification cues in represented data."),
+                ("Next six days","future","No new disease outlooks or projected insect milestones in the represented data."),
+                ("Verify host stage","stage_checks","Disease outlook unavailable." if report["stage_check_count"] is None else "No weather-triggered stage verification cues in represented data."),
                 ("Root-zone checks","roots","Root-zone weather checks unavailable." if report["root_count"] is None else "No root-zone weather cue in represented data."),
                 ("Bloom indicators","blooms","No reference bloom threshold crossed in the represented window."),
                 ("Regional guidance","regional","No matching regional guidance in this view."),
             ]
-            for title,key,empty_msg in sections:
-                st.subheader(title)
+            def render_report_section(key,empty_msg):
                 st.caption(report["captions"][key])
                 table=report[key]
                 if table.empty:
@@ -509,10 +519,19 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
                     st.markdown(report_cards(table,key),unsafe_allow_html=True)
                 else:
                     report_columns={"Source":st.column_config.LinkColumn(display_text="Research source")}
-                    for col in ("What to scout / why","Scouting action"):
+                    for col in ("What to scout / why","Scouting action","Daily outlook"):
                         if col in table.columns:
                             report_columns[col]=st.column_config.TextColumn(width="large")
                     st.dataframe(table,hide_index=True,use_container_width=True,column_config=report_columns)
+            for title,key,empty_msg in sections:
+                if key=="stage_checks":
+                    count=report["stage_check_count"]
+                    label="Verify host stage" if count is None else f"Verify host stage ({count})"
+                    with st.expander(label,expanded=False):
+                        render_report_section(key,empty_msg)
+                else:
+                    st.subheader(title)
+                    render_report_section(key,empty_msg)
             st.caption(source_note)
         with weather_detail_view:
             st.subheader("Seven-day degree-day projection")

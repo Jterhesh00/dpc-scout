@@ -59,7 +59,7 @@ class ResearchAdvisoryTests(unittest.TestCase):
         original=self.lib.copy(deep=True)
         lib=enrich_library(self.lib)
         pd.testing.assert_frame_equal(self.lib,original)
-        changed_ids=set(PROFILES)|{"FUNGAL_LEAF_SPOTS"}
+        changed_ids=set(PROFILES)|{"FUNGAL_LEAF_SPOTS","DOWNY_MILDEW"}
         pd.testing.assert_frame_equal(lib.loc[~lib["Model ID"].isin(changed_ids)],original.loc[~original["Model ID"].isin(changed_ids)])
         for mid,p in PROFILES.items():
             row=lib.loc[lib["Model ID"]==mid].iloc[0]

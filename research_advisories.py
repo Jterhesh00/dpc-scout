@@ -89,6 +89,10 @@ def enrich_library(library):
         }
         for col,value in values.items():
             if col in result.columns: result.loc[mask,col]=value
+    downy=result["Model ID"].eq("DOWNY_MILDEW")
+    result.loc[downy,"Environmental / host requirements"]="Confirm susceptible green foliage, host/pathogen identity and actual leaf wetting; host-specific downy mildews do not share a universal infection threshold."
+    result.loc[downy,"Development status"]="Existing cool humid-night cue; host-stage verification required. Not a validated general ornamental infection model."
+    result.loc[downy,"Additional source"]="https://ipm.ucanr.edu/agriculture/floriculture-and-ornamental-nurseries/downy-mildew/"
     general=result["Model ID"].eq("FUNGAL_LEAF_SPOTS")
     result.loc[general,"Research source"]="https://www.extension.umd.edu/resource/fungal-leaf-spots-shrubs"
     result.loc[general,"Model-specific rule / limitations"]="Different fungal pathogens and hosts require different thresholds. This general reference is not scored and does not duplicate the named disease advisories."

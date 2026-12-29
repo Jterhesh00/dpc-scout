@@ -146,28 +146,91 @@ def applies_state(row,state, pnw_area="Any / not specified"):
             return state in SOUTHEAST
     return False
 
-def regional_advisories(records,state,today,pnw_area="Any / not specified"):
-    """Separate this-week seasonal guidance from routine and host-stage references.
+# Approximate schedules for growth-stage pests from the workbook source timing.
+# These are not calibrated dates and do not infer conifer budbreak from deciduous leaves.
+HOST_STAGE_MONTHS={
+    "Balsam Twig Aphid":{2,3,4,5,6},
+    "Douglas-fir Needle Midge":{3,4,5,6,7,8},
+    "Obliquebanded Leafroller":{3,4,5,6,7,8,9,10},
+    "Peach Twig Borer":{2,3,4,5,6,7,8,9},
+    "Pandemis Leafroller":{3,4,5,6,7,8,9},
+    "Western Cherry Fruit Fly":{4,5,6,7,8},
+}
+WOODY_FLUSH_PESTS={"Peach Twig Borer","Pandemis Leafroller","Western Cherry Fruit Fly"}
+OUTSIDE_SEASON="Outside approximate seasonal window"
+SUBREGION_UNCERTAIN="Subregion not verified • reference"
+STAGE_NOT_EXPECTED="Susceptible growth unlikely • reference"
+WEATHER_NOT_MET="Weather cue not reached / unavailable • reference"
+REFERENCE_STATUS={OUTSIDE_SEASON,SUBREGION_UNCERTAIN,STAGE_NOT_EXPECTED,WEATHER_NOT_MET}
 
-    Weather watches are never numerically triggered here. Region and month
-    filters are broad advisory classifications; they are not GDD predictions.
+def infer_pnw_area(state,lon):
+    """Conservative broad coordinate screen, not an exact Cascade crest map.
+    Require explicit choice in the transition band. Idaho is inland.
+    """
+    if state=="ID": return "Inland / east of Cascades"
+    x=_v(lon)
+    if state in {"OR","WA"} and x is not None:
+        if x<=-122.2: return "West of Cascades"
+        if x>=-120.2: return "Inland / east of Cascades"
+    return "Any / not specified"
+
+def daily_regional(records):
+    if records is None or records.empty: return records
+    return records[~records["Advisory status"].isin(REFERENCE_STATUS)].copy()
+
+def regional_advisories(records,state,today,pnw_area="Any / not specified",
+                         season_stages=None, projection=None):
+    """Broad region, approximate season and relevant observed crop-stage cues.
+    Keep screened-out guidance in Regional so not shown as a current warning.
     """
     state = (state or "").upper()
     months={ (today+timedelta(days=i)).month for i in range(7) }
+    fully_dormant=(season_stages is not None and not season_stages.empty and
+                   season_stages["Deciduous stage"].str.lower().str.startswith(("likely dormant","dormant (")).all())
+    warm_flight=False
+    if projection is not None and not projection.empty and "Forecast high (°F)" in projection:
+        run=0
+        for x in projection["Forecast high (°F)"]:
+            n=_v(x)
+            run=run+1 if n is not None and n>=68 else 0
+            if run>=2: warm_flight=True
     rows=[]
     for _, row in records.iterrows():
         if not applies_state(row,state,pnw_area):
             continue
         r=row.to_dict()
         mode = row["Forecast Mode"]
-        if mode=="Seasonal window":
-            window=SEASONAL_MONTHS.get((row["Region"],row["Pest"]))
+        name=row["Pest"]
+        area=str(row["Applicability / Model Area"])
+        if row["Region"]=="Pacific Northwest" and pnw_area=="Any / not specified" and (
+                    "Inland Northwest" in area or "west of Cascades" in area):
+            status=SUBREGION_UNCERTAIN
+        elif mode=="Seasonal window":
+            window=SEASONAL_MONTHS.get((row["Region"],name))
             status=("Seasonal watch • approximate month" if window and window&months else
-                    "Outside approximate seasonal window" if window else "Seasonal timing • check source")
+                    OUTSIDE_SEASON if window else "Seasonal timing • check source")
+            # Retain dormant-scale bark monitoring; don't present spring crawlers now.
+            if name=="San Jose Scale" and months<={12,1,2}:
+                status="Dormant bark inspection"
+                r["Timing / Trigger"]="Dormant scale check; crawler surveillance resumes in season."
+                r["Target Stage"]="Overwintering nymph / scale"
+            if name=="Obscure Scale" and months<={12,1,2}:
+                status="Dormant branch inspection"
+                r["Timing / Trigger"]="Dormant-season branch check; mid-July crawler timing remains reference."
         elif mode=="Routine inspection":
             status="Routine inspection • when host is present"
         elif mode=="Host growth stage":
-            status="Host-stage check • observe crop"
+            window=HOST_STAGE_MONTHS.get(name)
+            if window and not window&months:
+                status=OUTSIDE_SEASON
+            elif name in WOODY_FLUSH_PESTS and fully_dormant:
+                status=STAGE_NOT_EXPECTED
+            else:
+                status="Host-stage check • observe crop"
+        elif name=="Granulate Ambrosia Beetle":
+            # Workbook early-spring observation cue, not a flight model.
+            status=("Warm-spell watch • verify local flight" if warm_flight and months&{1,2,3,4,5}
+                    else WEATHER_NOT_MET)
         else:
             status="Weather cue • manual verification"
         r["Advisory status"]=status
