@@ -14,7 +14,7 @@ from moisture_weather import iem_history, nws_precipitation
 from wetness import windows, make_timeline, summarize_days, wet_episodes, UNKNOWN, LIKELY, DPD_SOURCE, SOLAR_SOURCE
 from disease_library import validate_library
 from disease_models import evaluate_diseases, ORDER, MET, POSS, ADVICE, INCOMPLETE, CLEAR, REFERENCE, EXCLUDED, DORMANT
-from crop_stage import OPTIONS, AUTO, LEAFLESS, ACTIVE, MIXED, DORMANCY_STATES, estimate_stages, apply_stage_gate, ROOT_MODELS
+from crop_stage import OPTIONS, AUTO, LEAFLESS, ACTIVE, MIXED, DORMANCY_STATES, estimate_stages, apply_stage_gate, ROOT_MODELS, SEASON_HISTORY_DAYS
 from scout_report import build_report, printable_html, fmt_dates
 from dashboard_ui import CSS, logo_uri, brand_header, metric_grid, forecast_grid, report_cards, empty_state, CHARCOAL, SAGE
 
@@ -121,6 +121,17 @@ with weather_tab:
         except WeatherError as exc:
             history_error = str(exc)
 
+        # Keep Jan 1 annual GDD history independent of the prior-year
+        # cold-season context. Only fetch the extra days when needed.
+        stage_history=history
+        prior_start=local_today-timedelta(days=SEASON_HISTORY_DAYS)
+        if prior_start<start:
+            try:
+                with st.spinner("Loading previous-year cold-season context..."):
+                    previous=get_history(point["lat"],point["lon"],prior_start,start-timedelta(days=1))
+                stage_history=pd.concat([previous,history],ignore_index=True) if history is not None else previous
+            except WeatherError:
+                st.caption("Previous-year cold-season context unavailable; actual crop stage may need confirmation.")
         completed = historical_gdd(history) if history is not None else None
         total = historical_total(completed)
         if local_today == start:
@@ -168,7 +179,7 @@ with weather_tab:
                                        help="Literal text match to workbook host lists; not a complete host or taxonomy lookup.")
             stage_mode=st.selectbox("Outdoor deciduous crop stage",OPTIONS,
                                     key="crop_stage_"+str(point["lat"])+"_"+str(point["lon"]),
-                                    help="Automatic uses recent cold weather, a conservative spring GDD safeguard, and forecast temperature. Override based on actual budbreak or leaf drop. This does not exclude evergreen or root-zone diseases.")
+                                    help="Automatic uses local 14- and 45-day cold-season evidence plus a conservative spring GDD safeguard. A warm afternoon alone does not end dormancy. Override based on actual budbreak or leaf drop. This does not exclude evergreen or root-zone diseases.")
             st.caption("This setting applies to stage-dependent deciduous disease screens, not evergreen foliage, roots, or insect GDD forecasts.")
         pests_filtered = host_filter(pests,host_query,"Host Plant")
         report_view, pest_view, bloom_view, disease_view, region_view, weather_detail_view = st.tabs(
@@ -247,9 +258,9 @@ with weather_tab:
                 disease_warnings.append("Hourly disease-weather timeline could not be prepared.")
                 st.warning("Disease weather could not be prepared: "+str(exc))
             if timeline is not None:
-                stages=estimate_stages(timeline,projection,local_today,stage_mode)
+                stages=estimate_stages(timeline,projection,local_today,stage_mode,history=stage_history)
                 with st.expander("Crop-stage gate and supporting weather",expanded=False):
-                    st.caption("The automatic stage gate is a conservative DPC heuristic, not a validated species-level budbreak model. It uses 12 or more of 14 prior days with at least 90% temperature coverage, a mean ≤42°F, at least 5 days with freezing air minima, target-day high ≤55°F, November–March, and January–March projected GDD 50 ≤25. Missing inputs or warmer conditions leave stage unconfirmed. Override based on actual crop stage.")
+                    st.caption("The automatic stage gate is a provisional DPC heuristic, not a species-level budbreak model. November–March: at least 12 valid recent days, with either a completed 14-day mean ≤42°F and 5 freezing minima, or a 45-day observed mean ≤50°F with at least 36 valid days and 5 freezing minima. A 14-day mean above 55°F, missing target-day temperatures, or January–March projected GDD 50 above 25 or unavailable leaves stage unconfirmed. A warm afternoon alone does not reset dormancy. Older days use ACIS daily high/low midpoints; recent days prefer hourly means. Override based on actual crop stage.")
                     st.dataframe(stages,hide_index=True,use_container_width=True)
                     st.markdown("[Dormancy and chilling physiology](https://extension.illinois.edu/blogs/over-garden-fence/2020-03-09-chilling-hours-help-break-spring-dormancy) · [Apple scab host stage](https://extension.psu.edu/tree-fruit-disease-an-apple-scab-review) · [Bacterial blight on woody plants](https://extension.psu.edu/pseudomonas-syringae-a-common-pathogen-on-woody-plants)")
                 past=timeline[timeline["Period"]=="History"]
@@ -273,7 +284,7 @@ with weather_tab:
                         excluded = st.multiselect("Exclude diseases (optional: host absent or no susceptible tissue)",
                                                    list(names),format_func=lambda mid:names[mid],
                                                    key="disease_excluded_"+str(point["lat"])+"_"+str(point["lon"])+"_"+str(host_query))
-                        st.caption("Leave unconfirmed hosts/stages included. No automatic dormancy or cultivar assumptions are made.")
+                        st.caption("Exclude only if the host or susceptible tissue is absent. Deciduous leaf/shoot alerts are also evaluated by the separate crop-stage gate.")
                         raw_screens=evaluate_diseases(timeline,candidates,local_today,intervals,excluded)
                         screens=apply_stage_gate(raw_screens,stages)
                         peak=screens.groupby("Disease")["Weather screen"].agg(lambda a:min(a,key=ORDER.get))

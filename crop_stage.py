@@ -1,6 +1,6 @@
 """Conservative stage gate for outdoor deciduous nursery stock.
 
-The automatic dry/leafless inference is a transparent provisional DPC
+The automatic cold-season/leafless inference is a transparent provisional DPC
 screen, NOT a validated budbreak, chilling or leaf-drop model. A grower
 can override it. No crop stage is inferred for evergreen or root zones.
 
@@ -38,7 +38,15 @@ MIN_DAILY_COVERAGE=.90
 COLD_MEAN_MAX=42.0
 FREEZING_MIN=32.0
 MIN_FREEZE_DAYS=5
-TARGET_HIGH_MAX=55.0
+# Longer local temperature history provides a second way to establish a cold
+# season. A warm afternoon alone does not undo established winter conditions.
+# These are provisional DPC decision thresholds, not university-validated
+# species-specific budbreak or measured leaf-drop models.
+SEASON_HISTORY_DAYS=45
+SEASON_MIN_VALID_DAYS=36
+SEASON_MEAN_MAX=50.0
+SEASON_MIN_FREEZE_DAYS=5
+RECENT_WARM_MEAN_MAX=55.0
 SPRING_GDD_RELEASE=25.0
 
 # These rules screen susceptible deciduous tissue or young shoots only.
@@ -53,7 +61,9 @@ DECIDUOUS_TARGETS={
 ROOT_MODELS={"PYTHIUM_ROOT_ROT","PHYTOPHTHORA_ROOT_ROT"}
 
 STAGE_COLS=["Date","Deciduous stage","Prior complete-enough days","Prior mean air temp (°F)",
-            "Prior days with freezing air minimum","Today's high (°F)","Projected GDD 50",
+            "Prior days with freezing air minimum","45-day complete-enough days",
+            "45-day mean air temp (°F)","45-day days with freezing air minimum",
+            "Today's high (°F)","Projected GDD 50",
             "Stage reason"]
 
 
@@ -83,15 +93,51 @@ def _daily(timeline):
     return result
 
 
-def estimate_stages(timeline,projection,today,mode=AUTO):
-    """One crop-stage context per local date, using preceding 14 local days
-    and that day's projected temperature/GDD. Future days can use modeled
-    prior-day temps. No automatically inferred stage outside cold season or
-    after appreciable spring heat; missing data are never evidence of dormancy.
+def _historical_daily(history, today):
+    """Use completed ACIS daily extrema, never fill an absent day as cold.
+    The mean is the midpoint of high and low, rather than an hourly mean.
+    """
+    result={}
+    if history is None or history.empty:
+        return result
+    for row in history.to_dict("records"):
+        d=row.get("Date")
+        if d is None or d>=today or row.get("Temperature coverage")!="Available":
+            continue
+        lo=_finite(row.get("Low (°F)"))
+        hi=_finite(row.get("High (°F)"))
+        if lo is not None and hi is not None and -150<=lo<=hi<=160:
+            result[d]={"mean":(hi+lo)/2,"low":lo,"high":hi}
+    return result
+
+
+def estimate_stages(timeline,projection,today,mode=AUTO,history=None):
+    """One crop-stage context per local date: 14-day and 45-day temperature
+    histories plus the projected annual spring heat safeguard. Recent days
+    prefer complete-enough hourly temperatures; older days use ACIS extrema.
+    Forecast days can contribute to the recent warm-spell release check,
+    but the longer cold-season evidence must come from completed local dates
+    prior to today. Missing data never count as cold or freezing.
     """
     if mode not in OPTIONS:
         raise ValueError("Unrecognized crop stage choice.")
-    daily=_daily(timeline)
+    daily=_historical_daily(history,today)
+    daily.update(_daily(timeline))
+    # Do not let forecast cold days establish past dormancy.
+    observed_daily={d:v for d,v in daily.items() if d<today}
+    season=[observed_daily[x] for j in range(1,SEASON_HISTORY_DAYS+1)
+            if (x:=today-timedelta(days=j)) in observed_daily]
+    season_n=len(season)
+    season_mean=sum(x["mean"] for x in season)/season_n if season_n else None
+    season_freezes=sum(x["low"]<=FREEZING_MIN for x in season)
+    observed_recent=[observed_daily[x] for j in range(1,HISTORY_DAYS+1)
+                     if (x:=today-timedelta(days=j)) in observed_daily]
+    recent_cold=(len(observed_recent)>=MIN_VALID_DAYS
+                 and sum(x["mean"] for x in observed_recent)/len(observed_recent)<=COLD_MEAN_MAX
+                 and sum(x["low"]<=FREEZING_MIN for x in observed_recent)>=MIN_FREEZE_DAYS)
+    seasonal_cold=(season_n>=SEASON_MIN_VALID_DAYS
+                   and season_mean<=SEASON_MEAN_MAX
+                   and season_freezes>=SEASON_MIN_FREEZE_DAYS)
     gdd={}
     if projection is not None and not projection.empty:
         gdd={r["Date"]:_finite(r["Projected cumulative GDD 50"]) for r in projection.to_dict("records")}
@@ -121,18 +167,31 @@ def estimate_stages(timeline,projection,today,mode=AUTO):
             reason="Insufficient recent or target-day air-temperature coverage to infer dormancy; check crop stage."
         elif d.month in {1,2,3} and (heat is None or heat>SPRING_GDD_RELEASE):
             reason="Spring heat accumulation is unavailable or above the conservative 25 GDD 50 release safeguard; confirm actual crop stage."
-        elif mean>COLD_MEAN_MAX or freezes<MIN_FREEZE_DAYS or high>TARGET_HIGH_MAX:
-            reason="Recent or projected temperatures do not meet the conservative cold-season cue; check crop stage."
+        elif mean>RECENT_WARM_MEAN_MAX:
+            reason="The recent 14-day mean exceeds 55°F; check actual budbreak before treating stock as dormant."
         else:
-            stage=LIKELY_DORMANT
-            reason=(f"Cold-season estimate: {n} of 14 prior local days represented, "
-                    f"mean air temperature {mean:.1f}°F, {freezes} days with a freezing air minimum, "
-                    f"target-day high {high:.1f}°F."
-                    + (f" Projected spring heat {heat:.1f} GDD 50." if d.month in {1,2,3} else "")
-                    + " This is not measured budbreak or leaf drop.")
+            # Short-term evidence is retained for areas with genuinely cold
+            # weather. The 45-day alternative accommodates mild winter
+            # regions and warm spells after leaf drop, without a one-day
+            # maximum-temperature veto.
+            if recent_cold or seasonal_cold:
+                stage=LIKELY_DORMANT
+                evidence=(f"45-day cold-season evidence: {season_n} valid completed days, "
+                          f"mean {season_mean:.1f}°F, {season_freezes} freezing minima. "
+                          if seasonal_cold else "Observed recent cold-season cue. ")
+                reason=(evidence+f"Recent 14-day mean {mean:.1f}°F ({n} valid days), "
+                        f"{freezes} freezing minima; target-day high {high:.1f}°F does not by itself end dormancy."
+                        + (f" Projected spring heat {heat:.1f} GDD 50." if d.month in {1,2,3} else "")
+                        + " This is not measured budbreak or leaf drop.")
+            else:
+                reason=("Neither the recent nor longer cold-season evidence supports automatic dormancy; "
+                        "check actual crop stage.")
         results.append({"Date":d,"Deciduous stage":stage,"Prior complete-enough days":n,
                         "Prior mean air temp (°F)":round(mean,1) if mean is not None else None,
                         "Prior days with freezing air minimum":freezes,
+                        "45-day complete-enough days":season_n,
+                        "45-day mean air temp (°F)":round(season_mean,1) if season_mean is not None else None,
+                        "45-day days with freezing air minimum":season_freezes,
                         "Today's high (°F)":round(high,1) if high is not None else None,
                         "Projected GDD 50":heat,"Stage reason":reason})
     return pd.DataFrame(results,columns=STAGE_COLS)
