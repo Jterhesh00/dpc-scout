@@ -1,37 +1,34 @@
-# DPC Scout — Stage 1
+# DPC Scout — Step 2: live weather integration
 
-A reference-calendar test using the updated scouting workbook. No external API,
-paid service, database, or login is required by the application itself.
+Update the **existing** dpc-scout repository. Upload the contents of this update,
+replacing app.py and README.md, and adding weather.py and test_weather.py.
+Leave scouting.xlsx, scouting.py, requirements.txt and test_scouting.py unchanged.
+Streamlit will normally redeploy automatically from the main branch.
+No extra dependencies, API keys, or paid weather subscriptions are required.
 
-## GitHub / Streamlit
+## Test
+1. In the deployed application, choose Live weather.
+2. Enter a ZIP code for a nursery, or switch to coordinates.
+3. Select Load local weather.
+4. Confirm both the NWS hourly forecast and ACIS history appear, and inspect the
+   missing-days count and daily coverage.
+5. Verify the GDD calendar test still works at 300 current + 100 additional,
+   lookback 50 (10 insect/mite milestones and 34 bloom milestones).
 
-1. Create a repository named `dpc-scout`. Keep it **private** during testing.
-2. Upload the extracted files to the repository root (not the ZIP file).
-3. In Streamlit Community Cloud choose **Create app**, select the repository
-   and branch (typically `main`), then choose `app.py` as the main file.
-4. Deploy. If the repository is private, make sure Streamlit has access.
-5. Test with current GDD 300, additional GDD 100, and lookback 50.
-
-The workbook is an unchanged copy of the uploaded report, renamed
-`scouting.xlsx`. The main calendar and regional tables are intentionally separate.
-This prototype is not a live forecast; the manual GDD numbers are test values.
-
-## Optional local test
-
-```bash
-python -m pip install -r requirements.txt
-python -m streamlit run app.py
-```
-
-To run the data and window tests:
-
-```bash
-python -m unittest test_scouting.py
-```
-
-## Next stage
-
-Location handling, weather history since January 1, seven-day NWS forecast,
-and validation of the base-50 modified-sine method. Only after these are verified
-will we generate daily scouting forecasts. Regional and disease models require
-separate validation.
+## Sources and limitations
+- ZIP-area points: 2025 U.S. Census Gazetteer ZCTA national file. ZIP area points
+  are approximate, not individual property coordinates. Some postal ZIP codes
+  have no ZCTA; exact coordinates are the fallback.
+- Forecast: NWS /points and forecastHourly, free public API, hourly values in
+  location-local time, up to seven days of available forecast periods.
+- History: ACIS Grid 1, daily interpolated max/min temperature and precipitation
+  since January 1 through yesterday, contiguous U.S. historical product.
+  Missing dates are visible. Recent records may be delayed.
+- Cache ZIP data for 7 days, point metadata for 24 hours, forecast for one hour,
+  and history for three hours to reduce API demand.
+- Today and the last forecast date may have incomplete hourly coverage. A
+  partial day's extrema must not be used as full-day temperatures.
+- This release does not yet integrate weather into GDD, disease, or insect
+  forecasts. The manual reference calendar and regional research stay separate.
+- No live API calls could be tested in the development environment; fixtures
+  verify parsing, time zones/DST, missing-day handling, and payload format.
