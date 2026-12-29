@@ -8,7 +8,8 @@ from datetime import timedelta
 from html import escape
 from urllib.parse import urlparse
 import pandas as pd
-from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED
+from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED, DORMANT
+from crop_stage import ROOT_MODELS
 
 ACTION_COLS = ["When", "Finding", "Type / status", "Host plants", "What to scout / why", "Source"]
 BLOOM_COLS = ["Date", "Bloom indicator", "Event", "GDD 50", "Timing", "Source"]
@@ -88,7 +89,7 @@ def _disease_actions(screens, today, end):
             )
             out.append({
                 "When": fmt_dates(days), "Finding": plain(first["Disease"]),
-                "Type / status": "Disease — " + status,
+                "Type / status": ("Root-zone check — " if mid in ROOT_MODELS else "Disease — ") + status,
                 "Host plants": plain(first["Key hosts"]) or "Host list unavailable",
                 "What to scout / why": (what + " Weather: " + details).strip(),
                 "Source": plain(first.get("Research source")),
@@ -107,7 +108,7 @@ def _table(actions, current):
 
 
 def build_report(*, pests, blooms, screens, regional, today, projection, completed,
-                 host_query="", state_note="", disease_note="", additional_warnings=()):
+                 host_query="", state_note="", disease_note="", additional_warnings=(), stage_note=""):
     """Use the exact same input frames as the detailed scouting tabs."""
     end = today + timedelta(days=6)
     recent_start = today - timedelta(days=7)
@@ -115,9 +116,17 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
     blooms = blooms[blooms["Milestone date"].between(recent_start, end)]
     now_pests = pests[pests["Milestone date"] <= today]
     upcoming_pests = pests[pests["Milestone date"] > today]
-    now_disease, future_disease = _disease_actions(screens, today, end)
+    # Keep root/mycelial moisture checks separate from foliar/shoot/canopy
+    # scouting alerts. Their media conditions cannot be inferred from air.
+    roots = nonroots = screens
+    if screens is not None and not screens.empty:
+        roots=screens[screens["Model ID"].isin(ROOT_MODELS)]
+        nonroots=screens[~screens["Model ID"].isin(ROOT_MODELS)]
+    now_disease, future_disease = _disease_actions(nonroots, today, end)
+    root_now, root_future = _disease_actions(roots,today,end)
     now_table = _table(_pest_actions(now_pests, today) + now_disease, True)
     future_table = _table(_pest_actions(upcoming_pests, today) + future_disease, False)
+    root_table = _table(root_now+root_future,False)
     bloom_rows = []
     for r in blooms.sort_values(["Milestone date","Day","Name"]).to_dict("records"):
         bloom_rows.append({"Date":fmt_day(r["Milestone date"]), "Bloom indicator":plain(r["Name"]),
@@ -170,15 +179,22 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         warnings.append(disease_note)
     if screens is None:
         warnings.append("Disease outlook unavailable. No disease alert count can be inferred.")
-        disease_count = None
-        incomplete_count = reference_count = excluded_count = None
+        disease_count = root_count = None
+        incomplete_count = reference_count = excluded_count = dormant_count = None
     elif screens.empty:
         warnings.append("No disease library records match the selected host filter.")
-        disease_count = incomplete_count = reference_count = excluded_count = 0
+        disease_count = root_count = incomplete_count = reference_count = excluded_count = dormant_count = 0
     else:
         scoped = screens[screens["Date"].between(today,end)]
-        disease_count = int(scoped.loc[scoped["Weather screen"].isin(SIGNALS),"Model ID"].nunique())
-        incomplete_count = int(scoped.loc[scoped["Weather screen"]==INCOMPLETE,"Model ID"].nunique())
+        root_mask=scoped["Model ID"].isin(ROOT_MODELS)
+        signal_mask=scoped["Weather screen"].isin(SIGNALS)
+        disease_count = int(scoped.loc[signal_mask & ~root_mask,"Model ID"].nunique())
+        root_count = int(scoped.loc[signal_mask & root_mask,"Model ID"].nunique())
+        raw_status=scoped["Weather-only result"] if "Weather-only result" in scoped else scoped["Weather screen"]
+        incomplete_count = int(scoped.loc[(scoped["Weather screen"]==INCOMPLETE)|(raw_status==INCOMPLETE),"Model ID"].nunique())
+        dormant_count=int(scoped.loc[scoped["Weather screen"]==DORMANT,"Model ID"].nunique())
+        if dormant_count:
+            warnings.append(f"{dormant_count} deciduous disease screen(s) were stage-gated on at least one date. Original weather-only results remain in Diseases. Dormancy is not proof of absence of pathogen or woody/root disease.")
         reference_count = int(scoped.loc[scoped["Weather screen"]==REFERENCE,"Model ID"].nunique())
         excluded_count = int(scoped.loc[scoped["Weather screen"]==EXCLUDED,"Model ID"].nunique())
         if incomplete_count:
@@ -189,15 +205,17 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
             warnings.append(f"{excluded_count} disease(s) excluded by the user because host/stage was marked absent.")
     captions = {
         "now": "Insect milestones crossed during the preceding seven days or estimated today; disease screens triggered today, including completed observation hours. Inspect susceptible plants and confirm actual presence. This is not a live observation of pests.",
-        "future": "Projected reference crossings and conditional weather signals for the following six local dates. A disease may appear in more than one row if its status changes.",
+        "future": "Projected reference crossings and conditional canopy disease signals for the following six local dates. Dormant-stage alerts are withheld; a disease may appear more than once if its status changes.",
+        "roots": "Separate outdoor precipitation/slow dry-down checks only. Root-zone temperature, drainage, irrigation and substrate wetness are not measured. Inspect affected containers or unfrozen substrate when appropriate; this is not an infection forecast.",
         "blooms": "Bloom milestones use the identical GDD timeline as insect milestones. Compare dates with actual local flowering; this is a visual cross-check.",
         "regional": "Broad regional/seasonal and host-stage guidance only; not precise GDD dates or confirmed pest activity.",
     }
     return {"today":today,"end":end,"host_query":host_query,"now":now_table,"future":future_table,
-            "blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
+            "roots":root_table,"stage_note":stage_note,"blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
             "gdd_today":gdd_today,"gdd_end":gdd_end,"gdd_end_day":gdd_end_day,
             "now_pest_count":len(now_pests),"future_pest_count":len(upcoming_pests),
-            "disease_count":disease_count,"reference_count":reference_count,"incomplete_count":incomplete_count,
+            "disease_count":disease_count,"root_count":root_count,"dormant_count":dormant_count,
+            "reference_count":reference_count,"incomplete_count":incomplete_count,
             "excluded_count":excluded_count,"captions":captions}
 
 
@@ -214,12 +232,13 @@ def _cell(value, column):
     return escape(text).replace("\n","<br>")
 
 
-def printable_html(report, location, generated, source_note=""):
+def printable_html(report, location, generated, source_note="", logo_data_uri=""):
     """Self-contained HTML with no scripts, remote assets or private API calls."""
     e = escape
     sections = [
         ("Scout now","now","No qualifying recent/estimated-today pest milestones or disease signals in the represented data."),
         ("Next six days","future","No qualifying projected pest milestones or disease signals in the represented data."),
+        ("Root-zone checks","roots","Root-zone weather checks unavailable." if report["root_count"] is None else "No root-zone weather cue in represented data."),
         ("Bloom indicators","blooms","No reference bloom crossings in the represented window."),
         ("Regional guidance","regional","No matching regional advisory rows in this view."),
     ]
@@ -234,21 +253,24 @@ def printable_html(report, location, generated, source_note=""):
             content="<table><thead>"+thead+"</thead><tbody>"+body+"</tbody></table>"
         return "<section><h2>"+e(title)+"</h2><p class='note'>"+e(report["captions"][key])+"</p>"+content+"</section>"
     source = "<p class='note'>"+e(source_note)+"</p>" if source_note else ""
+    logo = f'<img class="brand-logo" alt="DPC Horticulture logo" src="{e(logo_data_uri,quote=True)}">' if logo_data_uri.startswith("data:image/webp;base64,") else ""
     warnings = "".join("<li>"+e(x)+"</li>" for x in report["warnings"])
     warnings += "<li>Weather-only screens assume susceptible hosts and pathogen presence. Estimated leaf wetness is not measured on site; irrigation, canopy and substrate conditions are not observed.</li>"
     warnings += "<li>Threshold met is a conditional scouting cue, not confirmed disease. Possible thresholds include uncertain wetness; weather advisories are provisional. Not triggered does not rule out disease. No treatment recommendation is made.</li>"
     return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DPC Scout | Daily scouting report</title><style>
-*{box-sizing:border-box}body{font:14px/1.45 system-ui,Arial,sans-serif;color:#203537;max-width:1230px;margin:24px auto;padding:0 20px}h1{font-size:31px;margin:0;color:#17655e}h2{font-size:20px;color:#17655e;border-bottom:2px solid #b9d9d4;padding-bottom:5px}p{margin:7px 0}section{margin:22px 0}.note{font-size:12px;color:#455c60}.metrics{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.metric{flex:1;min-width:150px;border:1px solid #b9d9d4;border-left:4px solid #17655e;padding:10px}.metric strong{font-size:22px;display:block}table{width:100%;border-collapse:collapse;font-size:12px;table-layout:auto}th{background:#e2efed;text-align:left;color:#173e42}td,th{border-bottom:1px solid #dbe5e3;padding:8px;vertical-align:top;overflow-wrap:anywhere}tr:nth-child(even) td{background:#f6f9f8}a{color:#17655e}li{margin:5px 0}@media print{body{margin:0;padding:0;font-size:11pt;max-width:none}thead{display:table-header-group}tr,.metric{break-inside:avoid}h2{break-after:avoid}table{font-size:9pt}a{color:inherit}}
+*{box-sizing:border-box}html{background:#DDD6C8}body{font:14px/1.45 system-ui,Arial,sans-serif;color:#272727;max-width:1230px;margin:24px auto;padding:22px;background:#F4F0E8;border-radius:12px}h1{font-size:31px;margin:0;color:#272727;letter-spacing:-.04em}.brand{display:flex;align-items:center;gap:13px;margin-bottom:10px;border-bottom:1px solid #BDB4A4;padding-bottom:12px}.brand-logo{width:74px;height:auto;object-fit:contain}h2{font-size:20px;color:#272727;border-bottom:2px solid #DDD6C8;padding-bottom:5px}p{margin:7px 0}section{margin:22px 0}.note{font-size:12px;color:#514C43}.metrics{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.metric{flex:1;min-width:145px;border:1px solid #BDB4A4;border-left:4px solid #272727;border-radius:7px;padding:10px;background:#F4F0E8}.metric strong{font-size:22px;display:block}table{width:100%;border-collapse:collapse;font-size:12px;table-layout:auto}th{background:#DDD6C8;text-align:left;color:#272727}td,th{border-bottom:1px solid #D4CBBA;padding:8px;vertical-align:top;overflow-wrap:anywhere}tr:nth-child(even) td{background:#F0EBE0}a{color:#272727;text-decoration:underline}li{margin:5px 0}@media(max-width:600px){body{margin:8px;padding:12px}table{display:block;overflow-x:auto}}@media print{html,body{background:white}body{margin:0;padding:0;font-size:11pt;max-width:none;border-radius:0}thead{display:table-header-group}tr,.metric{break-inside:avoid}h2{break-after:avoid}table{font-size:9pt}a{color:inherit}}
 </style></head><body>""" + (
-        "<h1>DPC Scout</h1><p><strong>Daily nursery scouting report</strong> — "+e(location)+"</p><p>"+
+        "<header class='brand'>"+logo+"<div><h1>DPC Scout</h1><p><strong>Daily nursery scouting report</strong> — "+e(location)+"</p></div></header><p>"+
         e(fmt_day(report["today"]))+" – "+e(fmt_day(report["end"]))+" · Generated "+e(generated)+"</p>"+
         "<p class='note'>Host filter: "+e(report["host_query"] or "All workbook hosts")+"</p>"+
+        ("<p><strong>Deciduous stage:</strong> "+e(report["stage_note"])+"</p>" if report["stage_note"] else "")+
         "<div class='metrics'><div class='metric'>Today's estimated GDD 50<strong>"+_gdd(report["gdd_today"])+"</strong></div>"+
         "<div class='metric'>Projected GDD 50 • "+e(report["gdd_end_day"].strftime("%b %d"))+"<strong>"+_gdd(report["gdd_end"])+"</strong></div>"+
         "<div class='metric'>Insect milestones to check now<strong>"+str(report["now_pest_count"])+"</strong></div>"+
         "<div class='metric'>Upcoming insect milestones<strong>"+str(report["future_pest_count"])+"</strong></div>"+
-        "<div class='metric'>Diseases with weather signals<strong>"+("Unavailable" if report["disease_count"] is None else str(report["disease_count"]))+"</strong></div></div>"+source+
+        "<div class='metric'>Canopy disease weather signals<strong>"+("Unavailable" if report["disease_count"] is None else str(report["disease_count"]))+"</strong></div>"+
+        "<div class='metric'>Root-zone checks<strong>"+("Unavailable" if report["root_count"] is None else str(report["root_count"]))+"</strong></div></div>"+source+
         "<section><h2>Coverage and limitations</h2><ul>"+warnings+"</ul></section>"+
         "".join(section(*s) for s in sections)+"</body></html>"
     )
