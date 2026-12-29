@@ -4,8 +4,9 @@ import unittest
 import pandas as pd
 from disease_library import validate_library
 from disease_models import (evaluate_diseases,mills_hours,boxwood_units,_rain_window,
-                            MET,POSS,ADVICE,CLEAR,INCOMPLETE,EXCLUDED,REFERENCE)
+                            MET,POSS,ADVICE,CLEAR,INCOMPLETE,EXCLUDED,REFERENCE,display_status)
 from wetness import LIKELY,POSSIBLE,NO_CUE,UNKNOWN
+from research_advisories import STAGE_REQUIRED, PROFILES
 
 TODAY=date(2026,12,29)
 def timeline(temp=40,cue=NO_CUE,rh=60):
@@ -31,6 +32,35 @@ class DiseaseModels(unittest.TestCase):
         return evaluate_diseases(t,self.lib if lib is None else lib,TODAY,intervals,excluded)
     def status(self,result,mid,day=TODAY):
         return result.loc[(result["Model ID"]==mid)&(result["Date"]==day),"Weather screen"].iloc[0]
+    def test_boxwood_cultivar_thresholds_and_wetness_confidence(self):
+        # 55 F yields 11.4 DH per wet hour: 5 hours reaches the watch,
+        # 15 reaches the susceptible-cultivar threshold.
+        for temp,hours,cue,expected in [
+            (43,24,LIKELY,CLEAR),(44,24,LIKELY,CLEAR),
+            (55,4,LIKELY,CLEAR),(55,5,LIKELY,ADVICE),
+            (55,14,LIKELY,ADVICE),(55,15,LIKELY,MET),
+            (55,5,POSSIBLE,ADVICE),(55,15,POSSIBLE,POSS),
+        ]:
+            with self.subTest(temp=temp,hours=hours,cue=cue):
+                t=timeline(temp=temp)
+                t.loc[(t.Date==TODAY)&(t.Time.dt.hour<hours),"Wetness cue"]=cue
+                r=self.run_model(t)
+                self.assertEqual(self.status(r,"BOXWOOD_BLIGHT"),expected)
+                why=r.loc[(r["Model ID"]=="BOXWOOD_BLIGHT")&(r.Date==TODAY),"Reason"].iloc[0]
+                if expected==ADVICE:
+                    self.assertIn("highly susceptible cultivar watch",why)
+                    self.assertIn("Watch",display_status("BOXWOOD_BLIGHT",expected))
+                    if cue==POSSIBLE:self.assertIn("possible only",why)
+                if expected==MET:self.assertIn("Elevated risk",display_status("BOXWOOD_BLIGHT",expected))
+    def test_boxwood_drying_resets_episode(self):
+        t=timeline(temp=55)
+        mask=(t.Date==TODAY)&((t.Time.dt.hour<4)|t.Time.dt.hour.between(10,13))
+        t.loc[mask,"Wetness cue"]=LIKELY
+        self.assertEqual(self.status(self.run_model(t),"BOXWOOD_BLIGHT"),CLEAR)
+        mask=(t.Date==TODAY)&((t.Time.dt.hour<4)|t.Time.dt.hour.between(9,12))
+        t["Wetness cue"]=NO_CUE
+        t.loc[mask,"Wetness cue"]=LIKELY
+        self.assertEqual(self.status(self.run_model(t),"BOXWOOD_BLIGHT"),ADVICE)
     def test_curve(self):
         self.assertEqual(mills_hours(68),6)
         self.assertEqual(mills_hours(39),28)
@@ -45,7 +75,7 @@ class DiseaseModels(unittest.TestCase):
         result=self.run_model(t)
         self.assertEqual(len(result),21*7)
         self.assertNotIn(MET,result["Weather screen"].tolist())
-        self.assertEqual(self.status(result,"FIRE_BLIGHT"),REFERENCE)
+        self.assertEqual(self.status(result,"FIRE_BLIGHT"),STAGE_REQUIRED)
     def test_warm_night_cross_midnight(self):
         t=timeline(temp=68,rh=95)
         mask=((t.Date==TODAY)&(t.Time.dt.hour>=20))|((t.Date==TODAY+timedelta(days=1))&(t.Time.dt.hour<7))

@@ -96,7 +96,8 @@ class ScoutReportTests(unittest.TestCase):
 
     def test_year_boundary_and_print(self):
         r=self.report(today=date(2026,12,29))
-        self.assertIn("January 1", " ".join(r["warnings"]))
+        self.assertIn("January 1", " ".join(r["model_notes"]))
+        self.assertNotIn("January 1", " ".join(r["warnings"]))
         html=printable_html(r,"<script>bad</script>","2026-12-29 10:00 CST","NWS")
         self.assertIn("&lt;script&gt;bad&lt;/script&gt;",html)
         self.assertNotIn("<script>",html)
@@ -105,6 +106,42 @@ class ScoutReportTests(unittest.TestCase):
         self.assertIn("https://example.com/source",html)
         self.assertIn("Coverage and limitations",html)
         self.assertIn("not confirmed disease",html)
+
+    def test_coverage_notes_are_not_data_errors(self):
+        from disease_models import DORMANT
+        d=disease()
+        gated=d.loc[d["Model ID"]=="F"].copy()
+        gated["Weather-only result"]=MET
+        gated["Weather screen"]=DORMANT
+        d=d.loc[d["Model ID"]!="F"].copy()
+        d["Weather-only result"]=d["Weather screen"]
+        r=self.report(screens=pd.concat([d,gated],ignore_index=True))
+        self.assertEqual(r["reference_count"],1)
+        self.assertEqual(r["dormant_count"],1)
+        self.assertEqual(r["withheld_count"],1)
+        self.assertIn("1 had weather-only alerts withheld", " ".join(r["model_notes"]))
+        self.assertIn("reference-only diseases", " ".join(r["model_notes"]))
+        self.assertNotIn("reference-only", " ".join(r["warnings"]))
+        self.assertNotIn("dormant-stage filter", " ".join(r["warnings"]))
+        self.assertIn("incomplete inputs", " ".join(r["warnings"]))
+        html=printable_html(r,"Test","Test")
+        self.assertIn("Data coverage issues",html)
+        self.assertIn("reference-only diseases",html)
+
+    def test_boxwood_labels_in_report_and_print(self):
+        from dashboard_ui import report_cards
+        d=disease()
+        boxwood=d.loc[d["Model ID"]=="A"].copy()
+        boxwood["Model ID"]="BOXWOOD_BLIGHT"
+        boxwood["Disease"]="Boxwood blight"
+        boxwood.loc[boxwood["Date"]==TODAY,"Weather screen"]=ADVICE
+        r=self.report(screens=boxwood)
+        self.assertIn("Watch — highly susceptible cultivars",r["now"].iloc[-1]["Type / status"])
+        self.assertIn("Elevated risk — susceptible cultivars"," ".join(r["future"]["Type / status"]))
+        self.assertIn("Possible elevated risk"," ".join(r["future"]["Type / status"]))
+        self.assertIn('data-tone="advisory"',report_cards(r["now"],"now"))
+        self.assertIn('data-tone="threshold"',report_cards(r["future"],"future"))
+        self.assertIn("Watch — highly susceptible cultivars",printable_html(r,"Test","Test"))
 
     def test_full_workbook_integration(self):
         dataset=load_calendar(Path(__file__).with_name("scouting.xlsx"))
@@ -119,7 +156,9 @@ class ScoutReportTests(unittest.TestCase):
         r=build_report(pests=crossings[crossings["Event Type"]=="Insect / mite"],
                        blooms=crossings[crossings["Event Type"]=="Bloom"],screens=screens,
                        regional=local,today=DISEASE_TODAY,projection=f,completed=c)
-        self.assertEqual(r["reference_count"],8)
+        self.assertEqual(r["reference_count"],1)
+        self.assertEqual(r["stage_required_count"],7)
+        self.assertEqual(r["screened_count"],13)
         self.assertTrue("DPC Scout" in printable_html(r,"Illinois","Test"))
         self.assertIsNotNone(r["disease_count"])
 if __name__=="__main__": unittest.main()

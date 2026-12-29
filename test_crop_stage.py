@@ -163,7 +163,7 @@ class CropStageTests(unittest.TestCase):
         stages=estimate_stages(t,p,TODAY,AUTO)
         gated=apply_stage_gate(raw,stages)
         self.assertEqual(get_status(gated,"APPLE_SCAB"),EXCLUDED)
-        self.assertEqual(get_status(raw,"BOXWOOD_BLIGHT"),MET)
-        self.assertEqual(get_status(gated,"BOXWOOD_BLIGHT"),MET)
+        self.assertEqual(get_status(raw,"BOXWOOD_BLIGHT"),ADVICE)
+        self.assertEqual(get_status(gated,"BOXWOOD_BLIGHT"),ADVICE)
 
 if __name__=="__main__": unittest.main()

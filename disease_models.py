@@ -10,6 +10,7 @@ from math import isfinite
 import numpy as np
 import pandas as pd
 from wetness import LIKELY, POSSIBLE, UNKNOWN, FROZEN, _rain_flags
+from research_advisories import PROFILES, STAGE_REQUIRED, enrich_library, evaluate_profile
 
 MET="Threshold met"
 POSS="Possible threshold"
@@ -19,7 +20,18 @@ CLEAR="Not triggered"
 REFERENCE="Reference only"
 EXCLUDED="Excluded"
 DORMANT="Dormant / stage not met"
-ORDER={s:i for i,s in enumerate([MET,POSS,ADVICE,INCOMPLETE,CLEAR,DORMANT,REFERENCE,EXCLUDED])}
+ORDER={s:i for i,s in enumerate([MET,POSS,ADVICE,INCOMPLETE,CLEAR,DORMANT,STAGE_REQUIRED,REFERENCE,EXCLUDED])}
+
+# Keep general model statuses for sorting/counting. Present Boxwood's
+# cultivar-specific interpretation wherever users inspect the outlook.
+BOXWOOD_LABELS={
+    MET:"Elevated risk — susceptible cultivars",
+    POSS:"Possible elevated risk — susceptible cultivars",
+    ADVICE:"Watch — highly susceptible cultivars",
+}
+def display_status(model_id,status):
+    return BOXWOOD_LABELS.get(status,status) if model_id=="BOXWOOD_BLIGHT" else status
+
 MILLS=[(34,41),(36,35),(37,30),(39,28),(41,21),(43,18),(45,15),(46,13),
        (48,12),(50,11),(52,9),(54,8),(56,8),(57,7),(59,7),(61,6),(75,6),(77,8),(79,11)]
 BOX_X=list(range(43,87))
@@ -147,7 +159,7 @@ def _filled(rec,key,default=None):
     n=number(rec.get(key))
     return n if n is not None else default
 
-def evaluate_diseases(timeline,library,today,intervals=(),excluded=()):
+def evaluate_diseases(timeline,library,today,intervals=(),excluded=(),confirmed_stages=()):
     """Return one record per disease per day for today + six days.
     Timeline must include contiguous UTC hours from 14-day history.
     """
@@ -163,15 +175,23 @@ def evaluate_diseases(timeline,library,today,intervals=(),excluded=()):
     dew=[bool(r["Dew window"]) for r in rows]
     rain=[_rain_flags(r)[:2] if t is not None and t>32 and r["Data present"] else (False,False) for r,t in zip(rows,temps)]
     result=[]
+    library=enrich_library(library)
     for rec in library.to_dict("records"):
         mid=rec["Model ID"]; name=rec["Disease"]
-        mode="Temperature + estimated wetness" if mid in DIRECT else "Provisional weather advisory" if mid in PARAMS else "Research / host-stage reference"
+        mode="Temperature + estimated wetness" if mid in DIRECT else "Provisional weather advisory" if mid in PARAMS else "Host-stage-confirmed weather advisory" if mid in PROFILES else "Research / host-stage reference"
         ref=REFERENCE_NOTES.get(mid,"No implemented model for this ID.")
         def put(d,status,reason,stamp=None):
             result.append({"Model ID":mid,"Disease":name,"Key hosts":rec["Key hosts"],"Date":d,
                            "Weather screen":status,"First trigger (local)":stamp,"Reason":reason,
                            "Approach":mode,"Scouting action":rec["Scouting action"],
                            "Research source":rec["Research source"]})
+        if mid in PROFILES:
+            if mid in excluded:
+                for d in dates: put(d,EXCLUDED,"User indicated absent host or non-susceptible stage.")
+            else:
+                for d,status,reason,stamp in evaluate_profile(mid,rows,temps,cues,rain,dates,set(confirmed_stages)):
+                    put(d,status,reason,stamp)
+            continue
         invalid=[k for k in PARAMS.get(mid,[]) if _filled(rec,k) is None]
         # A threshold of zero hours would trigger without any event.
         invalid += [k for k in PARAMS.get(mid,[]) if ("duration (h)" in k or k in {"Wet hours min","Rain window (h)","Threshold 1","Threshold 2"}) and (_filled(rec,k,0)<=0 or (k=="Rain window (h)" and _filled(rec,k,0)%1))]
@@ -206,10 +226,15 @@ def evaluate_diseases(timeline,library,today,intervals=(),excluded=()):
                         signals[i]=(POSS,f"Up to {c:g} wet/possible hours vs {e:.1f} required by revised Mills table.")
                 else:
                     x=_filled(rec,"Threshold 1"); y=_filled(rec,"Threshold 2")
-                    if a>=x:
-                        signals[i]=(MET,f"{a:.1f} estimated wet degree-hours; {'both cultivar thresholds' if a>=y else 'highly susceptible cultivar threshold'} reached ({x:g}/{y:g} DH).")
+                    if a>=y:
+                        signals[i]=(MET,f"{a:.1f} estimated wet degree-hours; susceptible cultivar threshold ({y:g} DH) reached. Both cultivar thresholds are met if susceptible hosts and inoculum are present.")
+                    elif c>=y:
+                        known_watch=(f" Likely wetting alone reaches the highly susceptible watch threshold ({a:.1f}/{x:g} DH)." if a>=x else "")
+                        signals[i]=(POSS,f"Up to {c:.1f} wet degree-hours including possible wetting; the susceptible cultivar threshold ({y:g} DH) is possible, not established."+known_watch)
+                    elif a>=x:
+                        signals[i]=(ADVICE,f"{a:.1f} estimated wet degree-hours; highly susceptible cultivar watch threshold ({x:g} DH) reached, but the susceptible cultivar threshold ({y:g} DH) is not reached.")
                     elif c>=x:
-                        signals[i]=(POSS,f"Up to {c:.1f} wet degree-hours including possible wetting; first threshold {x:g} DH.")
+                        signals[i]=(ADVICE,f"Up to {c:.1f} wet degree-hours including possible wetting; highly susceptible cultivar watch threshold ({x:g} DH) is possible only. The susceptible cultivar threshold ({y:g} DH) is not reached.")
         elif mid in {"ROSE_BLACK_SPOT","BOTRYTIS"}:
             h=_filled(rec,"Wet hours min")
             for i,(l,p) in enumerate(zip(lrun,prun)):

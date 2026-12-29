@@ -138,9 +138,9 @@ def _tone(key,status):
     if key=="roots":return "root"
     if key=="blooms":return "bloom"
     if status.startswith("Insect / mite"):return "insect"
-    if "Possible threshold" in status:return "possible"
-    if "Threshold met" in status:return "threshold"
-    if "Weather advisory" in status or key=="regional":return "advisory"
+    if "Possible threshold" in status or "Possible elevated risk" in status:return "possible"
+    if "Threshold met" in status or "Elevated risk" in status:return "threshold"
+    if "Weather advisory" in status or "Watch — highly susceptible cultivars" in status or key=="regional":return "advisory"
     return "neutral"
 
 def _card(title,when,status,host,action,detail,source,key):

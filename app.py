@@ -13,7 +13,8 @@ from forecasts import (calendar_crossings, host_filter, state_region_message,
 from moisture_weather import iem_history, nws_precipitation
 from wetness import windows, make_timeline, summarize_days, wet_episodes, UNKNOWN, LIKELY, DPD_SOURCE, SOLAR_SOURCE
 from disease_library import validate_library
-from disease_models import evaluate_diseases, ORDER, MET, POSS, ADVICE, INCOMPLETE, CLEAR, REFERENCE, EXCLUDED, DORMANT
+from disease_models import evaluate_diseases, ORDER, MET, POSS, ADVICE, INCOMPLETE, CLEAR, REFERENCE, EXCLUDED, DORMANT, display_status, BOXWOOD_LABELS
+from research_advisories import PROFILES, STAGE_REQUIRED, enrich_library
 from crop_stage import OPTIONS, AUTO, LEAFLESS, ACTIVE, MIXED, DORMANCY_STATES, estimate_stages, apply_stage_gate, ROOT_MODELS, SEASON_HISTORY_DAYS
 from scout_report import build_report, printable_html, fmt_dates
 from dashboard_ui import CSS, logo_uri, brand_header, metric_grid, forecast_grid, report_cards, empty_state, CHARCOAL, SAGE
@@ -161,7 +162,7 @@ with weather_tab:
         elif pd.isna(projection.iloc[0]["Daily GDD 50"]):
             st.warning("Today's complete temperature range is not available. Same-year projected totals remain unknown until today can be estimated.")
         if local_today.year != last_day.year:
-            st.info("The seven-day window crosses January 1. The cumulative GDD total restarts at zero for the new year, before adding January 1 heat.")
+            st.caption("The seven-day window crosses the normal January 1 annual GDD reset; disease and dormancy history continue across it.")
         week_end = local_today + timedelta(days=6)
         st.caption(state_region_message(point.get("state", "")))
         milestones = calendar_crossings(events, completed, projection, local_today)
@@ -181,6 +182,12 @@ with weather_tab:
                                     key="crop_stage_"+str(point["lat"])+"_"+str(point["lon"]),
                                     help="Automatic uses local 14- and 45-day cold-season evidence plus a conservative spring GDD safeguard. A warm afternoon alone does not end dormancy. Override based on actual budbreak or leaf drop. This does not exclude evergreen or root-zone diseases.")
             st.caption("This setting applies to stage-dependent deciduous disease screens, not evergreen foliage, roots, or insect GDD forecasts.")
+            stage_confirmed=st.multiselect("Confirm susceptible hosts and stages for additional disease advisories",
+                                           options=list(PROFILES),format_func=lambda mid:PROFILES[mid]["stage"],
+                                           key="additional_stage_"+str(point["lat"])+"_"+str(point["lon"]),
+                                           help="Select only crops actually present in these stages during the report window. Recheck the selections daily, especially after bloom or leaf expansion. Unconfirmed stages are not scored.")
+            st.caption("These seven additional scouting advisories require actual host-stage confirmation; a general leafless setting does not imply that every crop is dormant. Specific confirmed stages take precedence for these advisory models.")
+
         pests_filtered = host_filter(pests,host_query,"Host Plant")
         report_view, pest_view, bloom_view, disease_view, region_view, weather_detail_view = st.tabs(
             ["Daily report", "Insects & mites", "Blooms", "Diseases", "Regional", "Weather & GDD"])
@@ -233,6 +240,7 @@ with weather_tab:
                     for issue in library_issues:
                         st.write(issue)
             else:
+                library=enrich_library(library)
                 st.success(f"{len(library)} disease library records loaded. Editable parameters passed the current structural checks.")
             hist_start, obs_end, _ = windows(point,now)
             disease_obs=None
@@ -285,15 +293,15 @@ with weather_tab:
                                                    list(names),format_func=lambda mid:names[mid],
                                                    key="disease_excluded_"+str(point["lat"])+"_"+str(point["lon"])+"_"+str(host_query))
                         st.caption("Exclude only if the host or susceptible tissue is absent. Deciduous leaf/shoot alerts are also evaluated by the separate crop-stage gate.")
-                        raw_screens=evaluate_diseases(timeline,candidates,local_today,intervals,excluded)
+                        raw_screens=evaluate_diseases(timeline,candidates,local_today,intervals,excluded,confirmed_stages=stage_confirmed)
                         screens=apply_stage_gate(raw_screens,stages)
                         peak=screens.groupby("Disease")["Weather screen"].agg(lambda a:min(a,key=ORDER.get))
                         a,b,c=st.columns(3)
                         a.metric("Threshold met this week",int((peak==MET).sum()))
                         b.metric("Possible threshold",int((peak==POSS).sum()))
-                        c.metric("Weather advisory",int((peak==ADVICE).sum()))
+                        c.metric("Watch / weather advisory",int((peak==ADVICE).sum()))
                         st.markdown("**Seven-day disease scouting outlook**")
-                        st.caption("Threshold met = conditional weather cue, not confirmed infection. Possible threshold includes uncertain wetness. Weather advisory is provisional; root-zone cues are substrate-check advisories. Dormant / stage not met = a deciduous leaf/young-shoot alert is withheld, not proof that no disease or canker exists. Reference only = additional model/host inputs needed.")
+                        st.caption("Threshold met = conditional weather cue, not confirmed infection. Possible threshold includes uncertain wetness. Watch / weather advisory is a scouting cue. Boxwood blight uses cultivar-specific watch and elevated-risk thresholds (defaults 56 and 160 wet degree-hours), with possible wetting distinguished. Root-zone cues are substrate-check advisories. Dormant / stage not met = a deciduous leaf/young-shoot alert is withheld, not proof that no disease or canker exists. Reference only = additional model/host inputs needed.")
                         dates=sorted(screens["Date"].unique())
                         matrix=screens.pivot(index="Disease",columns="Date",values="Weather screen")
                         matrix=matrix.loc[sorted(matrix.index,key=lambda name:(ORDER[peak[name]],name))]
@@ -302,9 +310,18 @@ with weather_tab:
                                 POSS:"background-color: #F7E8D5; color: #58370D",
                                 ADVICE:"background-color: #D9E3D5; color: #272727",
                                 CLEAR:"background-color: #F4F0E8; color: #272727",
-                                DORMANT:"background-color: #DDD6C8; color: #514C43"}
-                        st.dataframe(matrix.style.map(lambda x:colors.get(x,"")),use_container_width=True)
-                        st.caption("Counts show each disease’s strongest status in the seven-day window, not the number of days. Today's result includes completed nearby-station hours plus the remaining forecast.")
+                                DORMANT:"background-color: #DDD6C8; color: #514C43",
+                                STAGE_REQUIRED:"background-color: #F4F0E8; color: #514C43"}
+                        # Display the cultivar-specific labels, keeping peak sorting
+                        # and counts tied to the same internal model statuses.
+                        matrix_display=matrix.copy()
+                        names_to_ids={v:k for k,v in names.items()}
+                        for disease_name in matrix_display.index:
+                            mid=names_to_ids[disease_name]
+                            matrix_display.loc[disease_name]=matrix_display.loc[disease_name].map(lambda status:display_status(mid,status))
+                        colors.update({label:colors[status] for status,label in BOXWOOD_LABELS.items()})
+                        st.dataframe(matrix_display.style.map(lambda x:colors.get(x,"")),use_container_width=True)
+                        st.caption("Counts show each disease’s strongest status in the seven-day window, not the number of days. Confirm host stage means the additional advisory is not evaluated until you confirm the indicated crop stage. Today's result includes completed nearby-station hours plus the remaining forecast.")
                         with st.expander("Disease-specific trigger, host, and scouting details",expanded=True):
                             pick=st.selectbox("Disease",list(matrix.index),key="disease_detail_pick")
                             selected=screens[screens["Disease"]==pick]
@@ -314,11 +331,14 @@ with weather_tab:
                             st.write("**Model limitations:** "+str(item["Model-specific rule / limitations"]))
                             st.write("**Host/environment requirements:** "+str(item["Environmental / host requirements"]))
                             st.markdown("[Research source]("+str(item["Research source"])+")")
-                            st.dataframe(selected[["Date","Weather screen","Crop stage","First trigger (local)","Reason",
+                            selected_display=selected.copy()
+                            for status_col in ("Weather screen","Weather-only result"):
+                                selected_display[status_col]=selected_display[status_col].map(lambda status:display_status(item["Model ID"],status))
+                            st.dataframe(selected_display[["Date","Weather screen","Crop stage","First trigger (local)","Reason",
                                                    "Weather-only result","Weather-only trigger (local)","Weather-only reason"]].rename(columns={"Weather screen":"Scouting status"}),
                                          hide_index=True,use_container_width=True)
                             st.caption("Weather-only result is retained for review; scouting status includes the crop-stage gate. Dormancy does not rule out cankers, bud injury, evergreen diseases, or root rot.")
-                        st.caption("Apple scab uses the revised Mills wet-hour response; boxwood uses the published v3 temperature response; rose black spot uses the simplified workbook wetness band. None uses a measured leaf-wetness sensor. The remaining active cues are provisional; reference rows are not scored.")
+                        st.caption("Apple scab uses the revised Mills wet-hour response; boxwood uses the published v3 temperature response; rose black spot uses the simplified workbook wetness band. None uses a measured leaf-wetness sensor. The remaining active cues are provisional; seven new profiles require confirmed susceptible host stages in Host filter and crop stage. General fungal leaf spots remain reference only.")
                 st.divider()
                 st.markdown("**Weather supporting the disease outlook**")
                 outlook=summarize_days(timeline,local_today)
@@ -422,13 +442,19 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
             if host_query:
                 st.caption("Host filter applies to insect, disease, and regional guidance. Bloom indicators remain unfiltered as a local phenology cross-check.")
             st.caption("Weather screens are conditional on susceptible hosts and pathogen presence. Threshold met does not confirm infection; possible threshold includes uncertain wetting, and weather advisory is provisional.")
-            warning_rows=[w for w in report["warnings"] if w!=state_region_message(point.get("state",""))]
+            warning_rows=report["warnings"]
+            if report["screened_count"] is not None:
+                st.caption(f'Model coverage: {report["screened_count"]} weather-screened · {report["stage_required_count"]} need host-stage confirmation · {report["reference_count"]} reference only.')
+            if report["model_notes"]:
+                with st.expander("Model coverage and seasonal notes",expanded=False):
+                    for note in report["model_notes"]:
+                        st.caption(note)
             if report["disease_count"] is None:
                 st.warning("Disease outlook unavailable. The report does not establish a low disease risk.")
             elif report["incomplete_count"]:
                 st.caption(f"{report['incomplete_count']} disease screen(s) have incomplete weather inputs on at least one day.")
             if warning_rows:
-                with st.expander("Coverage and model limitations",expanded=False):
+                with st.expander("Data coverage issues",expanded=False):
                     for warning in warning_rows:
                         st.write("• "+warning)
             source_note="Daily temperatures: ACIS gridded history. Forecast: NWS hourly grid."

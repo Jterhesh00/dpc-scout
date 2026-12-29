@@ -8,8 +8,9 @@ from datetime import timedelta
 from html import escape
 from urllib.parse import urlparse
 import pandas as pd
-from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED, DORMANT
+from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED, DORMANT, display_status
 from crop_stage import ROOT_MODELS
+from research_advisories import STAGE_REQUIRED
 
 ACTION_COLS = ["When", "Finding", "Type / status", "Host plants", "What to scout / why", "Source"]
 BLOOM_COLS = ["Date", "Bloom indicator", "Event", "GDD 50", "Timing", "Source"]
@@ -89,7 +90,7 @@ def _disease_actions(screens, today, end):
             )
             out.append({
                 "When": fmt_dates(days), "Finding": plain(first["Disease"]),
-                "Type / status": ("Root-zone check — " if mid in ROOT_MODELS else "Disease — ") + status,
+                "Type / status": ("Root-zone check — " if mid in ROOT_MODELS else "Disease — ") + display_status(mid,status),
                 "Host plants": plain(first["Key hosts"]) or "Host list unavailable",
                 "What to scout / why": (what + " Weather: " + details).strip(),
                 "Source": plain(first.get("Research source")),
@@ -144,7 +145,8 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
                                 "Applicability":plain(r["Applicability / Model Area"]),
                                 "Source":plain(r.get("Research Source"))})
     region_table = pd.DataFrame(region_rows, columns=REGIONAL_COLS)
-    warnings = [state_note] if state_note else []
+    model_notes = [state_note] if state_note else []
+    warnings = []
     warnings.extend(w for w in additional_warnings if w)
     if projection is None or projection.empty:
         warnings.append("GDD projection unavailable; no complete forecast can be inferred.")
@@ -159,7 +161,7 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         gdd_end = projection.iloc[-1]["Projected cumulative GDD 50"]
         gdd_end_day = projection.iloc[-1]["Date"]
         if today.year != gdd_end_day.year:
-            warnings.append("The forecast crosses January 1; cumulative GDD resets for the new year.")
+            model_notes.append("January 1 is the normal annual GDD reset; disease wetness and winter-stage history carry across the date.")
         if projection.iloc[0].get("Status") == "Estimated • partial hour coverage":
             warnings.append("Today's GDD is estimated from partial hourly temperature coverage.")
     # A prior-year history is not available during the first seven days of January.
@@ -177,13 +179,15 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
                 warnings.append("Some recent historical GDD crossings may be missing because the preceding totals are unavailable.")
     if disease_note:
         warnings.append(disease_note)
+    screened_count=reference_names=withheld_count=stage_required_count=None
     if screens is None:
         warnings.append("Disease outlook unavailable. No disease alert count can be inferred.")
         disease_count = root_count = None
         incomplete_count = reference_count = excluded_count = dormant_count = None
     elif screens.empty:
         warnings.append("No disease library records match the selected host filter.")
-        disease_count = root_count = incomplete_count = reference_count = excluded_count = dormant_count = 0
+        disease_count = root_count = incomplete_count = reference_count = excluded_count = dormant_count = screened_count = withheld_count = stage_required_count = 0
+        reference_names=[]
     else:
         scoped = screens[screens["Date"].between(today,end)]
         root_mask=scoped["Model ID"].isin(ROOT_MODELS)
@@ -193,16 +197,23 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         raw_status=scoped["Weather-only result"] if "Weather-only result" in scoped else scoped["Weather screen"]
         incomplete_count = int(scoped.loc[(scoped["Weather screen"]==INCOMPLETE)|(raw_status==INCOMPLETE),"Model ID"].nunique())
         dormant_count=int(scoped.loc[scoped["Weather screen"]==DORMANT,"Model ID"].nunique())
+        withheld_count=int(scoped.loc[(scoped["Weather screen"]==DORMANT)&raw_status.isin(SIGNALS),"Model ID"].nunique())
         if dormant_count:
-            warnings.append(f"{dormant_count} deciduous disease screen(s) were stage-gated on at least one date. Original weather-only results remain in Diseases. Dormancy is not proof of absence of pathogen or woody/root disease.")
+            model_notes.append(f"{dormant_count} deciduous disease screens use the dormant-stage filter; {withheld_count} had weather-only alerts withheld. Evergreen, woody and root diseases are not ruled out. Original results remain in Diseases.")
         reference_count = int(scoped.loc[scoped["Weather screen"]==REFERENCE,"Model ID"].nunique())
         excluded_count = int(scoped.loc[scoped["Weather screen"]==EXCLUDED,"Model ID"].nunique())
         if incomplete_count:
             warnings.append(f"{incomplete_count} disease screen(s) have at least one day with incomplete inputs.")
+        reference_names=sorted(scoped.loc[scoped["Weather screen"]==REFERENCE,"Disease"].dropna().astype(str).unique())
+        stage_required_count=int(scoped.loc[scoped["Weather screen"]==STAGE_REQUIRED,"Model ID"].nunique())
+        screened_count=int(scoped.loc[~scoped["Weather screen"].isin([REFERENCE,EXCLUDED,STAGE_REQUIRED]),"Model ID"].nunique())
+        if stage_required_count:
+            stage_names=sorted(scoped.loc[scoped["Weather screen"]==STAGE_REQUIRED,"Disease"].dropna().astype(str).unique())
+            model_notes.append(f"{stage_required_count} additional disease advisories await confirmation of susceptible host stage: "+", ".join(stage_names)+". Select actual stages in Host filter and crop stage; these diseases have not been evaluated or cleared.")
         if reference_count:
-            warnings.append(f"{reference_count} disease(s) remain reference only; they have not been cleared by this forecast.")
+            model_notes.append(f"{reference_count} reference-only diseases are not weather forecasted: "+", ".join(reference_names)+". Consult their host-stage and research guidance in Diseases.")
         if excluded_count:
-            warnings.append(f"{excluded_count} disease(s) excluded by the user because host/stage was marked absent.")
+            model_notes.append(f"{excluded_count} diseases excluded by the grower because host or susceptible tissue was marked absent.")
     captions = {
         "now": "Insect milestones crossed during the preceding seven days or estimated today; disease screens triggered today, including completed observation hours. Inspect susceptible plants and confirm actual presence. This is not a live observation of pests.",
         "future": "Projected reference crossings and conditional canopy disease signals for the following six local dates. Dormant-stage alerts are withheld; a disease may appear more than once if its status changes.",
@@ -212,6 +223,7 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
     }
     return {"today":today,"end":end,"host_query":host_query,"now":now_table,"future":future_table,
             "roots":root_table,"stage_note":stage_note,"blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
+            "model_notes":list(dict.fromkeys(model_notes)),"screened_count":screened_count,"reference_names":reference_names,"withheld_count":withheld_count,"stage_required_count":stage_required_count,
             "gdd_today":gdd_today,"gdd_end":gdd_end,"gdd_end_day":gdd_end_day,
             "now_pest_count":len(now_pests),"future_pest_count":len(upcoming_pests),
             "disease_count":disease_count,"root_count":root_count,"dormant_count":dormant_count,
@@ -255,8 +267,9 @@ def printable_html(report, location, generated, source_note="", logo_data_uri=""
     source = "<p class='note'>"+e(source_note)+"</p>" if source_note else ""
     logo = f'<img class="brand-logo" alt="DPC Horticulture logo" src="{e(logo_data_uri,quote=True)}">' if logo_data_uri.startswith("data:image/webp;base64,") else ""
     warnings = "".join("<li>"+e(x)+"</li>" for x in report["warnings"])
-    warnings += "<li>Weather-only screens assume susceptible hosts and pathogen presence. Estimated leaf wetness is not measured on site; irrigation, canopy and substrate conditions are not observed.</li>"
-    warnings += "<li>Threshold met is a conditional scouting cue, not confirmed disease. Possible thresholds include uncertain wetness; weather advisories are provisional. Not triggered does not rule out disease. No treatment recommendation is made.</li>"
+    notes = "".join("<li>"+e(x)+"</li>" for x in report.get("model_notes",[]))
+    notes += "<li>Weather-only screens assume susceptible hosts and pathogen presence. Estimated leaf wetness is not measured on site; irrigation, canopy and substrate conditions are not observed.</li>"
+    notes += "<li>Threshold met is a conditional scouting cue, not confirmed disease. Possible thresholds include uncertain wetness; weather advisories are provisional. Not triggered does not rule out disease. No treatment recommendation is made.</li>"
     return """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DPC Scout | Daily scouting report</title><style>
 *{box-sizing:border-box}html{background:#DDD6C8}body{font:14px/1.45 system-ui,Arial,sans-serif;color:#272727;max-width:1230px;margin:24px auto;padding:22px;background:#F4F0E8;border-radius:12px}h1{font-size:31px;margin:0;color:#272727;letter-spacing:-.04em}.brand{display:flex;align-items:center;gap:13px;margin-bottom:10px;border-bottom:1px solid #BDB4A4;padding-bottom:12px}.brand-logo{width:74px;height:auto;object-fit:contain}h2{font-size:20px;color:#272727;border-bottom:2px solid #DDD6C8;padding-bottom:5px}p{margin:7px 0}section{margin:22px 0}.note{font-size:12px;color:#514C43}.metrics{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.metric{flex:1;min-width:145px;border:1px solid #BDB4A4;border-left:4px solid #272727;border-radius:7px;padding:10px;background:#F4F0E8}.metric strong{font-size:22px;display:block}table{width:100%;border-collapse:collapse;font-size:12px;table-layout:auto}th{background:#DDD6C8;text-align:left;color:#272727}td,th{border-bottom:1px solid #D4CBBA;padding:8px;vertical-align:top;overflow-wrap:anywhere}tr:nth-child(even) td{background:#F0EBE0}a{color:#272727;text-decoration:underline}li{margin:5px 0}@media(max-width:600px){body{margin:8px;padding:12px}table{display:block;overflow-x:auto}}@media print{html,body{background:white}body{margin:0;padding:0;font-size:11pt;max-width:none;border-radius:0}thead{display:table-header-group}tr,.metric{break-inside:avoid}h2{break-after:avoid}table{font-size:9pt}a{color:inherit}}
@@ -271,6 +284,7 @@ def printable_html(report, location, generated, source_note="", logo_data_uri=""
         "<div class='metric'>Upcoming insect milestones<strong>"+str(report["future_pest_count"])+"</strong></div>"+
         "<div class='metric'>Canopy disease weather signals<strong>"+("Unavailable" if report["disease_count"] is None else str(report["disease_count"]))+"</strong></div>"+
         "<div class='metric'>Root-zone checks<strong>"+("Unavailable" if report["root_count"] is None else str(report["root_count"]))+"</strong></div></div>"+source+
-        "<section><h2>Coverage and limitations</h2><ul>"+warnings+"</ul></section>"+
+        ("<section><h2>Data coverage issues</h2><ul>"+warnings+"</ul></section>" if warnings else "")+
+        "<section><h2>Coverage and limitations</h2><ul>"+notes+"</ul></section>"+
         "".join(section(*s) for s in sections)+"</body></html>"
     )
