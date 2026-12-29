@@ -7,10 +7,12 @@ from scouting import load_calendar, calendar_window
 from weather import (WeatherError, lookup_zip, validate_point, nws_point,
                      nws_hourly, summarize_forecast, acis_history, nws_today_observations)
 from gdd import historical_gdd, historical_total, project_gdd, forecast_hour_map, expected_hours
+from forecasts import (calendar_crossings, host_filter, state_region_message,
+                       regional_advisories, next_reference_threshold)
 
 st.set_page_config(page_title="DPC Scout", page_icon="🌿", layout="wide")
 st.title("DPC Scout")
-st.caption("Nursery pest & phenology reference • Step 3: automatic growing degree days")
+st.caption("Nursery pest & phenology reference • Step 4: location-based scouting forecast")
 DATA_PATH = Path(__file__).resolve().parent / "scouting.xlsx"
 
 @st.cache_data
@@ -47,7 +49,7 @@ except (OSError, ValueError, ImportError) as exc:
     st.stop()
 events = dataset["Phenology_Table"]
 
-weather_tab, test_tab, regional_tab = st.tabs(["Live weather", "GDD calendar test", "Regional reference"])
+weather_tab, test_tab, regional_tab = st.tabs(["Scouting forecast", "GDD calendar test", "Regional reference"])
 with weather_tab:
     st.subheader("Your growing location")
     st.caption("Use a ZIP-area representative point or exact nursery coordinates. Weather history currently covers the contiguous U.S.")
@@ -116,7 +118,7 @@ with weather_tab:
         st.subheader("Growing degree days — Modified GDD 50")
         st.caption("Base 50°F · Ohio State single-sine calculation · no upper cap · annual total resets January 1")
         x, y, z = st.columns(3)
-        x.metric(f"Through {end:%b %d, %Y}", gdd_label(total))
+        x.metric("New-year starting GDD" if local_today == start else f"Through {end:%b %d, %Y}", gdd_label(total))
         if local_today == start:
             # No completed days in the new calendar year.
             x.caption("0 represents the new calendar year's starting total.")
@@ -133,6 +135,84 @@ with weather_tab:
             st.warning("Today's complete temperature range is not available. Same-year projected totals remain unknown until today can be estimated.")
         if local_today.year != last_day.year:
             st.info("The seven-day window crosses January 1. The cumulative GDD total restarts at zero for the new year, before adding January 1 heat.")
+        st.divider()
+        st.subheader("Scouting outlook")
+        week_end = local_today + timedelta(days=6)
+        st.caption(f"{local_today:%b %d, %Y} – {week_end:%b %d, %Y} • projected threshold crossings plus milestones reached in the previous seven days")
+        st.info(state_region_message(point.get("state", "")))
+        milestones = calendar_crossings(events, completed, projection, local_today)
+        pests = milestones[milestones["Event Type"] == "Insect / mite"]
+        blooms = milestones[milestones["Event Type"] == "Bloom"]
+        future_pests = pests[pests["Milestone date"] >= local_today]
+        recent_pests = pests[pests["Milestone date"] < local_today]
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Projected insect milestones", len(future_pests))
+        c2.metric("Recently crossed insect milestones", len(recent_pests))
+        c3.metric("Bloom milestones in shown window", len(blooms))
+        gaps = projection.loc[projection["Projected cumulative GDD 50"].isna(), "Date"]
+        if len(gaps):
+            st.warning("GDD-based milestone coverage is incomplete for " + ", ".join(d.strftime("%b %d") for d in gaps) +
+                       ". An empty list does not establish low risk on those days.")
+        if completed is None or (completed is not None and not completed.empty and
+                                 completed.tail(8)["Cumulative GDD 50"].isna().any()):
+            st.caption("Some recent historical GDD totals are unavailable; recent milestone coverage may be incomplete.")
+        host_query = st.text_input("Optional host plant filter", placeholder="e.g. maple, Acer, boxwood", key="scout_host_filter",
+                                   help="Literal text match to workbook host lists; not a complete host or taxonomy lookup.")
+        pests_filtered = host_filter(pests,host_query,"Host Plant")
+        pest_view, bloom_view, region_view = st.tabs(["Insects & mites", "Bloom indicators", "Regional scouting guidance"])
+        with pest_view:
+            st.caption("Inspect susceptible stock near each reference milestone. These are forecasts of developmental timing, not confirmed pests or treatment recommendations.")
+            if pests_filtered.empty:
+                st.write("No insect or mite reference milestone matches the selected date range and host filter.")
+                if not host_query and not len(gaps):
+                    next_pest = next_reference_threshold(events,projection,"Insect / mite")
+                    if not next_pest.empty:
+                        st.caption("Next reference threshold beyond the forecast: " +
+                                   ", ".join(next_pest["Name"].astype(str).unique()) +
+                                   f" at {next_pest.iloc[0]['Day']:g} GDD. No date predicted.")
+            else:
+                view=pests_filtered[["Milestone date","Timing","Name","Latin","Event","Day","Host Plant","Local check","Timing Source","Host / Guidance Source"]].rename(
+                    columns={"Name":"Pest","Latin":"Scientific name","Day":"GDD","Host Plant":"Host plants"})
+                st.dataframe(view,hide_index=True,use_container_width=True,
+                             column_config={"Timing Source":st.column_config.LinkColumn(display_text="Timing source"),
+                                            "Host / Guidance Source":st.column_config.LinkColumn(display_text="Host source")})
+        with bloom_view:
+            st.caption("These bloom stages use exactly the same daily GDD totals and dates as the insect calendar. Confirm actual flowers in your growing area.")
+            if blooms.empty:
+                st.write("No bloom reference threshold is reached in the shown date window.")
+                if not len(gaps):
+                    next_bloom = next_reference_threshold(events,projection,"Bloom")
+                    if not next_bloom.empty:
+                        st.caption("Next reference threshold beyond the forecast: " +
+                                   ", ".join(next_bloom["Name"].astype(str).unique()) +
+                                   f" at {next_bloom.iloc[0]['Day']:g} GDD. No date predicted.")
+            else:
+                view=blooms[["Milestone date","Timing","Name","Latin","Event","Day","Timing Source"]].rename(
+                    columns={"Name":"Bloom indicator","Latin":"Scientific name","Day":"GDD"})
+                st.dataframe(view,hide_index=True,use_container_width=True,
+                             column_config={"Timing Source":st.column_config.LinkColumn(display_text="Timing source")})
+        with region_view:
+            st.caption("Regional advice is routed by state and broad season or crop stage. Source applicability remains visible; these are not GDD alerts.")
+            pnw_area="Any / not specified"
+            if point.get("state") in {"OR","WA","ID"}:
+                pnw_area=st.selectbox("Pacific Northwest production area",["Any / not specified","West of Cascades","Inland / east of Cascades"],key="regional_pnw_area")
+            local=regional_advisories(dataset["Regional Scouting"],point.get("state",""),local_today,pnw_area)
+            local=host_filter(local,host_query,"Key Host Plants")
+            if local.empty:
+                st.write("No regional reference rows match this state and host filter. The separate Regional reference tab contains all regional research.")
+            else:
+                show_all=st.checkbox("Include seasonal entries outside this week's approximate month window",key="regional_show_all")
+                visible=local if show_all else local[local["Advisory status"]!="Outside approximate seasonal window"]
+                st.caption("Month windows are deliberately broad. Routine and host-stage checks are not predictions of current pest activity.")
+                if visible.empty:
+                    st.write("No regional advisory rows match this week. Expand the seasonal view to see all state-matched records.")
+                else:
+                    cols=["Pest","Key Host Plants","Advisory status","Timing / Trigger","Target Stage","Scouting Action","Applicability / Model Area","Research Source","Notes / Limitations"]
+                    st.dataframe(visible[cols],hide_index=True,use_container_width=True,
+                                 column_config={"Research Source":st.column_config.LinkColumn(display_text="Source")})
+            st.caption("The 27 alternate regional GDD model records remain in research/validation status. They are not compared with the Ohio GDD 50 accumulation.")
+        st.divider()
+        st.subheader("Seven-day degree-day projection")
         st.dataframe(projection, hide_index=True, use_container_width=True,
                      column_config={"Daily GDD 50": st.column_config.NumberColumn(format="%.2f"),
                                     "Projected cumulative GDD 50": st.column_config.NumberColumn(format="%.1f")})
@@ -179,7 +259,7 @@ with weather_tab:
                 with st.expander("View all historical days"):
                     st.dataframe(history, hide_index=True, use_container_width=True)
                 st.caption("Trace precipitation is shown as 0 inches and separately flagged.")
-        st.info("Automatic GDD is now connected. Regional insect and disease models remain advisory until the next development stages.")
+        st.info("Scouting milestone forecasts and regional advisory filtering are connected. Disease logic and alternate regional GDD models remain under development.")
     else:
         st.info("Enter a location and select Load local weather to calculate GDD.")
     st.markdown("[NWS forecast documentation](https://www.weather.gov/documentation/services-web-api) · "
