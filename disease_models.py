@@ -20,7 +20,8 @@ CLEAR="Not triggered"
 REFERENCE="Reference only"
 EXCLUDED="Excluded"
 DORMANT="Dormant / stage not met"
-ORDER={s:i for i,s in enumerate([MET,POSS,ADVICE,INCOMPLETE,CLEAR,DORMANT,STAGE_REQUIRED,REFERENCE,EXCLUDED])}
+STAGE_CHECK="Weather cue — verify stage"
+ORDER={s:i for i,s in enumerate([MET,POSS,ADVICE,STAGE_CHECK,INCOMPLETE,CLEAR,DORMANT,STAGE_REQUIRED,REFERENCE,EXCLUDED])}
 
 # Keep general model statuses for sorting/counting. Present Boxwood's
 # cultivar-specific interpretation wherever users inspect the outlook.
@@ -159,7 +160,7 @@ def _filled(rec,key,default=None):
     n=number(rec.get(key))
     return n if n is not None else default
 
-def evaluate_diseases(timeline,library,today,intervals=(),excluded=(),confirmed_stages=()):
+def evaluate_diseases(timeline,library,today,intervals=(),excluded=(),confirmed_stages=(),weather_only_profiles=False):
     """Return one record per disease per day for today + six days.
     Timeline must include contiguous UTC hours from 14-day history.
     """
@@ -178,7 +179,7 @@ def evaluate_diseases(timeline,library,today,intervals=(),excluded=(),confirmed_
     library=enrich_library(library)
     for rec in library.to_dict("records"):
         mid=rec["Model ID"]; name=rec["Disease"]
-        mode="Temperature + estimated wetness" if mid in DIRECT else "Provisional weather advisory" if mid in PARAMS else "Host-stage-confirmed weather advisory" if mid in PROFILES else "Research / host-stage reference"
+        mode="Temperature + estimated wetness" if mid in DIRECT else "Provisional weather advisory" if mid in PARAMS else "Host-stage-dependent weather advisory" if mid in PROFILES else "Research / host-stage reference"
         ref=REFERENCE_NOTES.get(mid,"No implemented model for this ID.")
         def put(d,status,reason,stamp=None):
             result.append({"Model ID":mid,"Disease":name,"Key hosts":rec["Key hosts"],"Date":d,
@@ -189,7 +190,7 @@ def evaluate_diseases(timeline,library,today,intervals=(),excluded=(),confirmed_
             if mid in excluded:
                 for d in dates: put(d,EXCLUDED,"User indicated absent host or non-susceptible stage.")
             else:
-                for d,status,reason,stamp in evaluate_profile(mid,rows,temps,cues,rain,dates,set(confirmed_stages)):
+                for d,status,reason,stamp in evaluate_profile(mid,rows,temps,cues,rain,dates,set(PROFILES) if weather_only_profiles else set(confirmed_stages)):
                     put(d,status,reason,stamp)
             continue
         invalid=[k for k in PARAMS.get(mid,[]) if _filled(rec,k) is None]

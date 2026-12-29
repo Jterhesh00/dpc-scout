@@ -17,7 +17,7 @@ import math
 import pandas as pd
 from disease_models import DORMANT, EXCLUDED, REFERENCE, INCOMPLETE
 
-AUTO="Automatic (local cold-season estimate)"
+AUTO="Automatic (local weather and phenology)"
 LEAFLESS="Dormant / leafless (no susceptible green tissue)"
 ACTIVE="Budbreak / green tissue present"
 MIXED="Mixed / unsure (no automatic dormancy)"

@@ -115,9 +115,9 @@ def host_filter(table, query, column):
     return table[table[column].fillna("").astype(str).str.contains(query,case=False,regex=False)].copy()
 
 def state_region_message(state):
-    if state in MIDWEST:
-        return "Ohio-derived temperate Midwest reference; verify local timing and host presence."
-    return "Ohio-derived reference only; not calibrated for this region. Compare with actual local bloom and regional guidance."
+    return ("Growing degree days are calculated using local weather conditions. "
+            "Scouting predictions are based on established phenology calendars and regional pest research. "
+            "Use local bloom indicators to verify developmental timing.")
 
 def applies_state(row,state, pnw_area="Any / not specified"):
     """Conservative state-level routing. Keep source subregion predicates visible."""

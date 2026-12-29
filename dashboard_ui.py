@@ -140,6 +140,7 @@ def _tone(key,status):
     if status.startswith("Insect / mite"):return "insect"
     if "Possible threshold" in status or "Possible elevated risk" in status:return "possible"
     if "Threshold met" in status or "Elevated risk" in status:return "threshold"
+    if "verify stage" in status.lower():return "possible"
     if "Weather advisory" in status or "Watch — highly susceptible cultivars" in status or key=="regional":return "advisory"
     return "neutral"
 
@@ -155,7 +156,7 @@ def report_cards(frame,key):
     """All rows are presented; no silent truncation or re-ranking."""
     out=[]
     for r in frame.to_dict("records"):
-        if key in {"now","future","roots"}:
+        if key in {"now","future","roots","stage_checks"}:
             action=_text(r["What to scout / why"])
             detail=""
             if " Weather: " in action:

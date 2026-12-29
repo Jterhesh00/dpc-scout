@@ -1,9 +1,8 @@
 """Research-based, host-stage-confirmed nursery scouting advisories.
 
 These are deliberately cautious DPC weather cues, not disease severity
-predictions or imported crop-specific forecasting algorithms. A grower
-must confirm the relevant susceptible host AND stage before these seven
-screens are evaluated. No weather cue establishes that inoculum is present.
+predictions or imported crop-specific forecasting algorithms. The weather-only pass is independent of plant stage; the host-stage module
+adds eligibility and distinguishes uncertain tissue from active advisories. No weather cue establishes that inoculum is present.
 The original Excel workbook is preserved; this module supplies a
 versioned overlay of the additional advice and its sources.
 """
@@ -44,7 +43,7 @@ PROFILES={
   "hosts":"Acer (maple) during early leaf expansion; not a universal leaf-blotch model",
   "source":"https://homegarden.cahnr.uconn.edu/factsheets/tar-spot-of-maple/",
   "additional":"https://hyg.ipm.illinois.edu/article.php?id=742",
-  "rule":"Estimated rain or persistent wetting (DPC filter: 4 consecutive wet hours) during expanding maple foliage. No published universal temperature/wetness infection threshold is claimed.",
+  "rule":"Estimated rain or persistent wetting (DPC filter: 4 consecutive wet hours) if maple foliage is expanding. No published universal temperature/wetness infection threshold is claimed.",
   "action":"Check expanding maple foliage and overwintered leaf litter after wet periods; look for yellow/green spots and later tar-like lesions.",
  },
  "ALTERNARIA":{
@@ -81,11 +80,11 @@ def enrich_library(library):
         values={
             "Key hosts":profile["hosts"], "Research source":profile["source"],
             "Additional source":profile["additional"],
-            "Environmental / host requirements":"Grower confirms: "+profile["stage"]+". Susceptible host and inoculum must be present.",
-            "Forecast approach":"Host-stage-confirmed weather advisory",
+            "Environmental / host requirements":"Required susceptible stage: "+profile["stage"]+". Susceptible host and inoculum must be present.",
+            "Forecast approach":"Host-stage-dependent weather advisory",
             "Model-specific rule / limitations":profile["rule"],
             "Parameter basis":"Published host-specific guidance; any DPC operational filter is explicitly labeled in the rule.",
-            "Development status":"Implemented conditional scouting advisory; requires grower stage confirmation and field validation.",
+            "Development status":"Implemented conditional scouting advisory; uses estimated or grower-confirmed host stage; requires field validation.",
             "Scouting action":profile["action"],
         }
         for col,value in values.items():
@@ -124,7 +123,7 @@ def evaluate_profile(mid,rows,temps,cues,rain,dates,confirmed):
         uncertain=" (includes possible wetting)" if possible_run else " (estimated likely wetting)"
         if mid=="FIRE_BLIGHT":
             if temp_ok and wet[i]:
-                hits[i]=f"Estimated wetting at {t:g}°F during grower-confirmed open bloom; favorable blossom conditions, not an EIP or CougarBlight result."+uncertain
+                hits[i]=f"Estimated wetting at {t:g}°F if open blossoms are present; favorable blossom conditions, not an EIP or CougarBlight result."+uncertain
         elif mid in {"BROWN_ROT","ALTERNARIA","SCLEROTINIA"}:
             limit=5 if mid=="BROWN_ROT" else 6
             if run>=limit:
@@ -139,14 +138,14 @@ def evaluate_profile(mid,rows,temps,cues,rain,dates,confirmed):
             complete=len(recent)==24 and all(known[start:i+1])
             required[i]=required[i] and complete
             if complete and temp_ok and wet[i] and sum(recent)/24<60:
-                hits[i]=f"Estimated wetting during {sum(recent)/24:.1f}°F trailing 24-hour mean; early sycamore leafing confirmed."+uncertain+" This is a short-term cool/wet scout cue."
+                hits[i]=f"Estimated wetting during {sum(recent)/24:.1f}°F trailing 24-hour mean; if sycamore is in early leafing."+uncertain+" This is a short-term cool/wet scout cue."
         elif mid=="TAR_SPOT":
             if temp_ok and ((rain[i][0] or rain[i][1]) or run>=4):
-                hits[i]="Rain/sustained estimated wetting during expanding maple foliage; inspect susceptible leaves. No numeric infection score."
+                hits[i]="Rain/sustained estimated wetting if maple foliage is expanding; inspect susceptible leaves. No numeric infection score."
         elif mid=="SEPTORIA":
             # Splash must occur during the current wet run.
             if run>=2 and any(a or b for a,b in rain[max(0,i-run+1):i+1]):
-                hits[i]=f"Rain/splash and {run} consecutive estimated wet hours"+uncertain+" with susceptible perennial foliage confirmed; not a TOMCAST infection score."
+                hits[i]=f"Rain/splash and {run} consecutive estimated wet hours"+uncertain+" if susceptible perennial foliage is present; not a TOMCAST infection score."
     results=[]
     for d in dates:
         group=[i for i,r in enumerate(rows) if r["Date"]==d]
@@ -157,5 +156,5 @@ def evaluate_profile(mid,rows,temps,cues,rain,dates,confirmed):
         elif not group or missing:
             results.append((d,INCOMPLETE,"No cue identified in represented hours; required weather inputs are incomplete.",None))
         else:
-            results.append((d,CLEAR,"Working weather cue not reached with the selected host stage; this does not rule out disease.",None))
+            results.append((d,CLEAR,"Working weather cue not reached assuming susceptible host stage; this does not rule out disease.",None))
     return results

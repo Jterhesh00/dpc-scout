@@ -8,7 +8,7 @@ from datetime import timedelta
 from html import escape
 from urllib.parse import urlparse
 import pandas as pd
-from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED, DORMANT, display_status
+from disease_models import MET, POSS, ADVICE, INCOMPLETE, REFERENCE, EXCLUDED, DORMANT, STAGE_CHECK, display_status
 from crop_stage import ROOT_MODELS
 from research_advisories import STAGE_REQUIRED
 
@@ -62,10 +62,10 @@ def _pest_actions(pests, today):
     return actions
 
 
-def _disease_actions(screens, today, end):
+def _disease_actions(screens, today, end, signals=SIGNALS):
     if screens is None or screens.empty:
         return [], []
-    active = screens.loc[screens["Weather screen"].isin(SIGNALS) &
+    active = screens.loc[screens["Weather screen"].isin(signals) &
                          screens["Date"].between(today, end)].copy()
     current, future = [], []
     for view, out in [(active[active["Date"] == today], current),
@@ -94,7 +94,7 @@ def _disease_actions(screens, today, end):
                 "Host plants": plain(first["Key hosts"]) or "Host list unavailable",
                 "What to scout / why": (what + " Weather: " + details).strip(),
                 "Source": plain(first.get("Research source")),
-                "_day": days[0], "_priority": {MET:0, POSS:2, ADVICE:3}[status],
+                "_day": days[0], "_priority": {MET:0, POSS:2, ADVICE:3, STAGE_CHECK:4}[status],
             })
     return current, future
 
@@ -125,6 +125,8 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         nonroots=screens[~screens["Model ID"].isin(ROOT_MODELS)]
     now_disease, future_disease = _disease_actions(nonroots, today, end)
     root_now, root_future = _disease_actions(roots,today,end)
+    verify_now, verify_future = _disease_actions(nonroots,today,end,(STAGE_CHECK,))
+    stage_checks = _table(verify_now+verify_future,False)
     now_table = _table(_pest_actions(now_pests, today) + now_disease, True)
     future_table = _table(_pest_actions(upcoming_pests, today) + future_disease, False)
     root_table = _table(root_now+root_future,False)
@@ -179,14 +181,14 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
                 warnings.append("Some recent historical GDD crossings may be missing because the preceding totals are unavailable.")
     if disease_note:
         warnings.append(disease_note)
-    screened_count=reference_names=withheld_count=stage_required_count=None
+    screened_count=reference_names=withheld_count=stage_required_count=stage_check_count=None
     if screens is None:
         warnings.append("Disease outlook unavailable. No disease alert count can be inferred.")
         disease_count = root_count = None
         incomplete_count = reference_count = excluded_count = dormant_count = None
     elif screens.empty:
         warnings.append("No disease library records match the selected host filter.")
-        disease_count = root_count = incomplete_count = reference_count = excluded_count = dormant_count = screened_count = withheld_count = stage_required_count = 0
+        disease_count = root_count = incomplete_count = reference_count = excluded_count = dormant_count = screened_count = withheld_count = stage_required_count = stage_check_count = 0
         reference_names=[]
     else:
         scoped = screens[screens["Date"].between(today,end)]
@@ -199,7 +201,7 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         dormant_count=int(scoped.loc[scoped["Weather screen"]==DORMANT,"Model ID"].nunique())
         withheld_count=int(scoped.loc[(scoped["Weather screen"]==DORMANT)&raw_status.isin(SIGNALS),"Model ID"].nunique())
         if dormant_count:
-            model_notes.append(f"{dormant_count} deciduous disease screens use the dormant-stage filter; {withheld_count} had weather-only alerts withheld. Evergreen, woody and root diseases are not ruled out. Original results remain in Diseases.")
+            model_notes.append(f"{dormant_count} disease screens have at least one date with estimated absent susceptible tissue; {withheld_count} had weather-only alerts withheld. Evergreen, woody and root diseases are not ruled out. Original results remain in Diseases.")
         reference_count = int(scoped.loc[scoped["Weather screen"]==REFERENCE,"Model ID"].nunique())
         excluded_count = int(scoped.loc[scoped["Weather screen"]==EXCLUDED,"Model ID"].nunique())
         if incomplete_count:
@@ -207,6 +209,9 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
         reference_names=sorted(scoped.loc[scoped["Weather screen"]==REFERENCE,"Disease"].dropna().astype(str).unique())
         stage_required_count=int(scoped.loc[scoped["Weather screen"]==STAGE_REQUIRED,"Model ID"].nunique())
         screened_count=int(scoped.loc[~scoped["Weather screen"].isin([REFERENCE,EXCLUDED,STAGE_REQUIRED]),"Model ID"].nunique())
+        stage_check_count=int(scoped.loc[scoped["Weather screen"]==STAGE_CHECK,"Model ID"].nunique())
+        if stage_check_count:
+            model_notes.append(f"{stage_check_count} disease(s) have weather cues with uncertain susceptible tissue; see Verify host stage. These are not counted as active canopy disease signals.")
         if stage_required_count:
             stage_names=sorted(scoped.loc[scoped["Weather screen"]==STAGE_REQUIRED,"Disease"].dropna().astype(str).unique())
             model_notes.append(f"{stage_required_count} additional disease advisories await confirmation of susceptible host stage: "+", ".join(stage_names)+". Select actual stages in Host filter and crop stage; these diseases have not been evaluated or cleared.")
@@ -217,12 +222,13 @@ def build_report(*, pests, blooms, screens, regional, today, projection, complet
     captions = {
         "now": "Insect milestones crossed during the preceding seven days or estimated today; disease screens triggered today, including completed observation hours. Inspect susceptible plants and confirm actual presence. This is not a live observation of pests.",
         "future": "Projected reference crossings and conditional canopy disease signals for the following six local dates. Dormant-stage alerts are withheld; a disease may appear more than once if its status changes.",
+        "stage_checks": "Weather cues reached, but susceptible host stage is uncertain. Inspect actual tissue; these checks are separate from active canopy disease signals.",
         "roots": "Separate outdoor precipitation/slow dry-down checks only. Root-zone temperature, drainage, irrigation and substrate wetness are not measured. Inspect affected containers or unfrozen substrate when appropriate; this is not an infection forecast.",
         "blooms": "Bloom milestones use the identical GDD timeline as insect milestones. Compare dates with actual local flowering; this is a visual cross-check.",
         "regional": "Broad regional/seasonal and host-stage guidance only; not precise GDD dates or confirmed pest activity.",
     }
     return {"today":today,"end":end,"host_query":host_query,"now":now_table,"future":future_table,
-            "roots":root_table,"stage_note":stage_note,"blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
+            "roots":root_table,"stage_checks":stage_checks,"stage_check_count":stage_check_count,"stage_note":stage_note,"blooms":bloom_table,"regional":region_table,"warnings":list(dict.fromkeys(warnings)),
             "model_notes":list(dict.fromkeys(model_notes)),"screened_count":screened_count,"reference_names":reference_names,"withheld_count":withheld_count,"stage_required_count":stage_required_count,
             "gdd_today":gdd_today,"gdd_end":gdd_end,"gdd_end_day":gdd_end_day,
             "now_pest_count":len(now_pests),"future_pest_count":len(upcoming_pests),
@@ -250,6 +256,7 @@ def printable_html(report, location, generated, source_note="", logo_data_uri=""
     sections = [
         ("Scout now","now","No qualifying recent/estimated-today pest milestones or disease signals in the represented data."),
         ("Next six days","future","No qualifying projected pest milestones or disease signals in the represented data."),
+        ("Verify host stage","stage_checks","No weather-triggered stage verification cues in represented data."),
         ("Root-zone checks","roots","Root-zone weather checks unavailable." if report["root_count"] is None else "No root-zone weather cue in represented data."),
         ("Bloom indicators","blooms","No reference bloom crossings in the represented window."),
         ("Regional guidance","regional","No matching regional advisory rows in this view."),
@@ -277,7 +284,7 @@ def printable_html(report, location, generated, source_note="", logo_data_uri=""
         "<header class='brand'>"+logo+"<div><h1>DPC Scout</h1><p><strong>Daily nursery scouting report</strong> — "+e(location)+"</p></div></header><p>"+
         e(fmt_day(report["today"]))+" – "+e(fmt_day(report["end"]))+" · Generated "+e(generated)+"</p>"+
         "<p class='note'>Host filter: "+e(report["host_query"] or "All workbook hosts")+"</p>"+
-        ("<p><strong>Deciduous stage:</strong> "+e(report["stage_note"])+"</p>" if report["stage_note"] else "")+
+        ("<p><strong>Growing stage:</strong> "+e(report["stage_note"])+"</p>" if report["stage_note"] else "")+
         "<div class='metrics'><div class='metric'>Today's estimated GDD 50<strong>"+_gdd(report["gdd_today"])+"</strong></div>"+
         "<div class='metric'>Projected GDD 50 • "+e(report["gdd_end_day"].strftime("%b %d"))+"<strong>"+_gdd(report["gdd_end"])+"</strong></div>"+
         "<div class='metric'>Insect milestones to check now<strong>"+str(report["now_pest_count"])+"</strong></div>"+
