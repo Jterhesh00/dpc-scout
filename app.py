@@ -13,10 +13,11 @@ from forecasts import (calendar_crossings, host_filter, state_region_message,
 from moisture_weather import iem_history, nws_precipitation
 from wetness import windows, make_timeline, summarize_days, wet_episodes, UNKNOWN, LIKELY, DPD_SOURCE, SOLAR_SOURCE
 from disease_library import validate_library
+from disease_models import evaluate_diseases, ORDER, MET, POSS, ADVICE, INCOMPLETE, CLEAR, REFERENCE, EXCLUDED
 
 st.set_page_config(page_title="DPC Scout", page_icon="🌿", layout="wide")
 st.title("DPC Scout")
-st.caption("Nursery pest & phenology reference • Step 5A: disease weather and parameter library")
+st.caption("Nursery pest & phenology reference • Step 5B: disease scouting screens")
 DATA_PATH = Path(__file__).resolve().parent / "scouting.xlsx"
 
 @st.cache_data
@@ -171,7 +172,7 @@ with weather_tab:
         host_query = st.text_input("Optional host plant filter", placeholder="e.g. maple, Acer, boxwood", key="scout_host_filter",
                                    help="Literal text match to workbook host lists; not a complete host or taxonomy lookup.")
         pests_filtered = host_filter(pests,host_query,"Host Plant")
-        pest_view, bloom_view, disease_view, region_view = st.tabs(["Insects & mites", "Bloom indicators", "Disease weather", "Regional scouting guidance"])
+        pest_view, bloom_view, disease_view, region_view = st.tabs(["Insects & mites", "Bloom indicators", "Diseases", "Regional scouting guidance"])
         with pest_view:
             st.caption("Inspect susceptible stock near each reference milestone. These are forecasts of developmental timing, not confirmed pests or treatment recommendations.")
             if pests_filtered.empty:
@@ -204,8 +205,8 @@ with weather_tab:
                 st.dataframe(view,hide_index=True,use_container_width=True,
                              column_config={"Timing Source":st.column_config.LinkColumn(display_text="Timing source")})
         with disease_view:
-            st.subheader("Disease weather and wetness outlook")
-            st.caption("Shared weather screen for the disease library. These are weather cues, not disease severity or confirmed measured leaf wetness.")
+            st.subheader("Disease scouting outlook")
+            st.caption("Seven-day weather-driven scouting screens. Thresholds assume susceptible hosts and pathogen presence; estimated wetness is not a leaf sensor measurement.")
             library, library_issues = validate_library(dataset["Disease Model Plan"])
             if library_issues:
                 st.warning("Disease library needs review before models can be activated.")
@@ -250,6 +251,47 @@ with weather_tab:
                     st.caption("History covers the previous 14 calendar days and completed hours today. Forecast covers the remaining hours today and the next six local calendar dates, as available.")
                     if timeline["Wetness cue"].eq(UNKNOWN).any():
                         st.caption("Unknown hours are shown separately, not treated as dry. Partial final days or recent station gaps are expected sometimes.")
+                    if not library_issues:
+                        candidates = host_filter(library,host_query,"Key hosts")
+                        if candidates.empty:
+                            st.info("No disease library rows match the host filter.")
+                        else:
+                            names = dict(zip(candidates["Model ID"],candidates["Disease"]))
+                            excluded = st.multiselect("Exclude diseases (optional: host absent or no susceptible tissue)",
+                                                       list(names),format_func=lambda mid:names[mid],
+                                                       key="disease_excluded_"+str(point["lat"])+"_"+str(point["lon"])+"_"+str(host_query))
+                            st.caption("Leave unconfirmed hosts/stages included. No automatic dormancy or cultivar assumptions are made.")
+                            screens=evaluate_diseases(timeline,candidates,local_today,intervals,excluded)
+                            peak=screens.groupby("Disease")["Weather screen"].agg(lambda a:min(a,key=ORDER.get))
+                            a,b,c=st.columns(3)
+                            a.metric("Threshold met this week",int((peak==MET).sum()))
+                            b.metric("Possible threshold",int((peak==POSS).sum()))
+                            c.metric("Weather advisory",int((peak==ADVICE).sum()))
+                            st.markdown("**Seven-day disease scouting outlook**")
+                            st.caption("Threshold met = estimated conditions reached a disease-specific working threshold (not a confirmed infection). Possible threshold includes uncertain wetness. Advisory = provisional weather cue, not a validated infection model. Not triggered is not proof of no disease. Reference only = additional model/host inputs needed.")
+                            dates=sorted(screens["Date"].unique())
+                            matrix=screens.pivot(index="Disease",columns="Date",values="Weather screen")
+                            matrix=matrix.loc[sorted(matrix.index,key=lambda name:(ORDER[peak[name]],name))]
+                            matrix=matrix.rename(columns={d:d.strftime("%a %b %d") for d in dates})
+                            colors={MET:"background-color: #fae3df; color: #8c2422",
+                                    POSS:"background-color: #fff0c7; color: #7e5200",
+                                    ADVICE:"background-color: #dcecf6; color: #23516d",
+                                    CLEAR:"background-color: #e7f2e8; color: #2e6040"}
+                            st.dataframe(matrix.style.map(lambda x:colors.get(x,"")),use_container_width=True)
+                            st.caption("Counts show each disease’s strongest status in the seven-day window, not the number of days. Today's result includes completed nearby-station hours plus the remaining forecast.")
+                            with st.expander("Disease-specific trigger, host, and scouting details",expanded=True):
+                                pick=st.selectbox("Disease",list(matrix.index),key="disease_detail_pick")
+                                selected=screens[screens["Disease"]==pick]
+                                item=candidates.loc[candidates["Disease"]==pick].iloc[0]
+                                st.write("**Hosts:** "+str(item["Key hosts"]))
+                                st.write("**Scouting:** "+str(item["Scouting action"]))
+                                st.write("**Model limitations:** "+str(item["Model-specific rule / limitations"]))
+                                st.write("**Host/environment requirements:** "+str(item["Environmental / host requirements"]))
+                                st.markdown("[Research source]("+str(item["Research source"])+")")
+                                st.dataframe(selected[["Date","Weather screen","First trigger (local)","Reason"]],hide_index=True,use_container_width=True)
+                            st.caption("Apple scab uses the revised Mills wet-hour response; boxwood uses the published v3 temperature response; rose black spot uses the simplified workbook wetness band. None uses a measured leaf-wetness sensor. The remaining active cues are provisional; reference rows are not scored.")
+                    st.divider()
+                    st.markdown("**Weather supporting the disease outlook**")
                     outlook=summarize_days(timeline,local_today)
                     st.markdown("**Seven-day moisture outlook**")
                     cols=["Date","Period","Weather hours","Assessable hours","Est. likely wet hours","Possible wet hours",
@@ -283,9 +325,9 @@ with weather_tab:
                         detail["Time"]=detail["Time"].map(lambda t:t.strftime("%Y-%m-%d %H:%M %Z"))
                         st.dataframe(detail,hide_index=True,use_container_width=True)
             else:
-                st.info("Select Load disease weather to test the new additional data sources. The existing GDD and insect/bloom forecasts are unchanged.")
+                st.info("Select Load disease weather to calculate the seven-day disease screens. The existing GDD and insect/bloom forecasts are unchanged.")
             with st.expander("Disease library and editable parameters"):
-                st.caption("All library rows are available for review. No disease-specific rating is enabled in this weather-foundation release. Update the disease tab in scouting.xlsx to edit model parameters.")
+                st.caption("All library rows are available for review. Active rules read supported numerical parameters from scouting.xlsx. Published response tables remain fixed; reference-only values are not scored. Update the Disease Model Plan tab, retaining model IDs and column headers.")
                 visible=library
                 if host_query and "Key hosts" in library.columns:
                     visible=host_filter(library,host_query,"Key hosts")
@@ -366,7 +408,7 @@ After a likely wet period, near-saturated air and limited wind may sustain a **p
                 with st.expander("View all historical days"):
                     st.dataframe(history, hide_index=True, use_container_width=True)
                 st.caption("Trace precipitation is shown as 0 inches and separately flagged.")
-        st.info("Scouting forecasts are connected. The disease-weather foundation is experimental; disease-specific scores and alternate regional GDD models remain under development.")
+        st.info("Scouting forecasts are connected. Disease screens are experimental and conditional on host susceptibility, local inoculum, and estimated weather; alternate regional GDD models remain under development.")
     else:
         st.info("Enter a location and select Load local weather to calculate GDD.")
     st.markdown("[NWS forecast documentation](https://www.weather.gov/documentation/services-web-api) · "
