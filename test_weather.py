@@ -3,10 +3,29 @@ from io import BytesIO
 import unittest
 from unittest.mock import patch
 import zipfile
-from weather import (WeatherError, parse_gazetteer, zip_point, validate_point, parse_hourly,
+from weather import (WeatherError, lookup_zip, parse_gazetteer, zip_point, validate_point, parse_hourly,
                      summarize_forecast, parse_history, acis_history, nws_point)
 
 class WeatherTests(unittest.TestCase):
+    def test_tiger_single_zip(self):
+        payload = {"features": [{"attributes": {"GEOID": "01234", "INTPTLAT": "+42.5000", "INTPTLON": "-73.5000"}}]}
+        with patch("weather._json", return_value=payload) as mock:
+            self.assertEqual(lookup_zip("01234"), (42.5, -73.5, "Census TIGERweb"))
+            from urllib.parse import urlparse, parse_qs
+            query = parse_qs(urlparse(mock.call_args.args[0]).query)
+            self.assertEqual(query["where"], ["GEOID='01234'"])
+            self.assertEqual(query["returnGeometry"], ["false"])
+
+    def test_zip_fallback(self):
+        payload = {"post code": "60010", "country abbreviation": "US",
+                   "places": [{"latitude": "42.1", "longitude": "-88.1"}]}
+        with patch("weather._json", side_effect=[WeatherError("Census unavailable"), payload]):
+            self.assertEqual(lookup_zip("60010"), (42.1, -88.1, "Zippopotam.us / GeoNames"))
+        with patch("weather._json", side_effect=[{"features": []}, WeatherError("ZIP unavailable")]):
+            with self.assertRaises(WeatherError):
+                lookup_zip("60010")
+        with self.assertRaises(WeatherError):
+            lookup_zip("ABC")
     def test_zip_leading_zero(self):
         content = "GEOID\tINTPTLAT\tINTPTLONG\n01234\t42.5000\t-73.5000\n"
         raw = BytesIO()

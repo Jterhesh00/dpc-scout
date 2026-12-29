@@ -10,6 +10,9 @@ import pandas as pd
 
 CENSUS_ZCTA = ("https://www2.census.gov/geo/docs/maps-data/data/gazetteer/"
                "2025_Gazetteer/2025_Gaz_zcta_national.zip")
+TIGER_ZCTA = ("https://tigerweb.geo.census.gov/arcgis/rest/services/"
+              "TIGERweb/PUMA_TAD_TAZ_UGA_ZCTA/MapServer/1/query")
+ZIP_FALLBACK = "https://api.zippopotam.us/us/"
 ACIS = "https://data.rcc-acis.org/GridData"
 NWS = "https://api.weather.gov"
 # Owner can supply a contact address via environment later. Identifies this application.
@@ -92,6 +95,42 @@ def zip_point(table, zip_code):
         raise WeatherError("This ZIP has no Census ZIP-area match. Use latitude and longitude instead.")
     row = table.loc[code]
     return validate_point(row["INTPTLAT"], row["INTPTLONG"])
+
+def lookup_zip(zip_code):
+    """Look up a single ZIP area rather than downloading an entire Census ZIP file.
+
+    Use the Census TIGERweb internal point; fall back to Zippopotam.us if
+    the Census endpoint returns no result or is unavailable. Both are approximate
+    postal-area coordinates, not property geocodes.
+    """
+    code = str(zip_code).strip()
+    if not re.fullmatch(r"\d{5}", code):
+        raise WeatherError("Enter a five-digit ZIP code.")
+    params = urlencode({"where": f"GEOID='{code}'",
+                        "outFields": "GEOID,INTPTLAT,INTPTLON",
+                        "returnGeometry": "false", "f": "json"})
+    try:
+        result = _json(f"{TIGER_ZCTA}?{params}", "Census TIGERweb ZIP lookup")
+        features = result.get("features") or []
+        if features:
+            attrs = features[0].get("attributes") or {}
+            if str(attrs.get("GEOID", "")) == code:
+                lat, lon = validate_point(attrs.get("INTPTLAT"), attrs.get("INTPTLON"))
+                return lat, lon, "Census TIGERweb"
+    except WeatherError:
+        pass
+    try:
+        result = _json(ZIP_FALLBACK + code, "Zippopotam.us ZIP lookup")
+        if str(result.get("post code", "")) == code and result.get("country abbreviation") == "US":
+            for place in result.get("places") or []:
+                try:
+                    lat, lon = validate_point(place.get("latitude"), place.get("longitude"))
+                    return lat, lon, "Zippopotam.us / GeoNames"
+                except WeatherError:
+                    continue
+    except WeatherError:
+        pass
+    raise WeatherError("Neither ZIP lookup could resolve this ZIP code. Use nursery latitude and longitude instead.")
 
 def nws_point(lat, lon):
     lat, lon = validate_point(lat, lon)

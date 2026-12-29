@@ -1,7 +1,6 @@
-# DPC Scout — Step 2: live weather integration
+# DPC Scout — Step 2.1: ZIP and form-state fix
 
-Update the **existing** dpc-scout repository. Upload the contents of this update,
-replacing app.py and README.md, and adding weather.py and test_weather.py.
+Update the **existing** dpc-scout repository. Upload all four files from this update, replacing app.py, README.md, weather.py and test_weather.py.
 Leave scouting.xlsx, scouting.py, requirements.txt and test_scouting.py unchanged.
 Streamlit will normally redeploy automatically from the main branch.
 No extra dependencies, API keys, or paid weather subscriptions are required.
@@ -16,15 +15,16 @@ No extra dependencies, API keys, or paid weather subscriptions are required.
    lookback 50 (10 insect/mite milestones and 34 bloom milestones).
 
 ## Sources and limitations
-- ZIP-area points: 2025 U.S. Census Gazetteer ZCTA national file. ZIP area points
-  are approximate, not individual property coordinates. Some postal ZIP codes
-  have no ZCTA; exact coordinates are the fallback.
+- ZIP-area points: U.S. Census TIGERweb single-ZCTA internal-point lookup,
+  with Zippopotam.us / GeoNames as a backup. ZIP points are approximate, not
+  individual property coordinates. Exact coordinates are always available.
+  Zippopotam.us data: Open Database License / Database Contents License; see https://api.zippopotam.us/.
 - Forecast: NWS /points and forecastHourly, free public API, hourly values in
   location-local time, up to seven days of available forecast periods.
 - History: ACIS Grid 1, daily interpolated max/min temperature and precipitation
   since January 1 through yesterday, contiguous U.S. historical product.
   Missing dates are visible. Recent records may be delayed.
-- Cache ZIP data for 7 days, point metadata for 24 hours, forecast for one hour,
+- Cache individual ZIP lookups for 7 days, point metadata for 24 hours, forecast for one hour,
   and history for three hours to reduce API demand.
 - Today and the last forecast date may have incomplete hourly coverage. A
   partial day's extrema must not be used as full-day temperatures.

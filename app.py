@@ -3,12 +3,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 import streamlit as st
 from scouting import load_calendar, calendar_window
-from weather import (WeatherError, download_gazetteer, zip_point, validate_point, nws_point,
+from weather import (WeatherError, lookup_zip, validate_point, nws_point,
                      nws_hourly, summarize_forecast, acis_history)
 
 st.set_page_config(page_title="DPC Scout", page_icon="🌿", layout="wide")
 st.title("DPC Scout")
-st.caption("Nursery pest & phenology reference • Step 2: live weather test")
+st.caption("Nursery pest & phenology reference • Step 2.1: live weather test")
 DATA_PATH = Path(__file__).resolve().parent / "scouting.xlsx"
 
 @st.cache_data
@@ -16,8 +16,8 @@ def read_data(path: str, modified_ns: int):
     return load_calendar(path)
 
 @st.cache_data(ttl=7 * 24 * 3600, show_spinner=False)
-def get_zip_table():
-    return download_gazetteer()
+def get_zip_point(zip_code):
+    return lookup_zip(zip_code)
 
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
 def get_point(lat, lon):
@@ -43,7 +43,7 @@ with weather_tab:
     st.subheader("Your growing location")
     st.caption("Use a ZIP-area representative point or exact nursery coordinates. Weather history currently covers the contiguous U.S.")
     entry_mode = st.radio("Location method", ["ZIP code", "Latitude & longitude"], horizontal=True)
-    with st.form("weather_location"):
+    with st.form("scout_location_form_v2"):
         if entry_mode == "ZIP code":
             zip_code = st.text_input("ZIP code", max_chars=5, placeholder="Enter a five-digit ZIP code")
             lat = lon = None
@@ -55,21 +55,21 @@ with weather_tab:
         submitted = st.form_submit_button("Load local weather", type="primary")
     if submitted:
         # Clear previous location so a failed lookup cannot display stale weather under a new location.
-        st.session_state.pop("weather_location", None)
+        st.session_state.pop("_scout_loaded_location_v2", None)
         try:
             with st.spinner("Finding the weather location..."):
                 if entry_mode == "ZIP code":
-                    lat, lon = zip_point(get_zip_table(), zip_code)
-                    location_label = f"ZIP {zip_code} (area representative point)"
+                    lat, lon, source = get_zip_point(zip_code)
+                    location_label = f"ZIP {zip_code.strip()} (approximate point via {source})"
                 else:
                     lat, lon = validate_point(lat, lon)
                     location_label = "Entered coordinates"
                 point = get_point(lat, lon)
-                st.session_state["weather_location"] = (point, location_label)
+                st.session_state["_scout_loaded_location_v2"] = (point, location_label)
         except WeatherError as exc:
             st.error(str(exc))
-    if "weather_location" in st.session_state:
-        point, location_label = st.session_state["weather_location"]
+    if "_scout_loaded_location_v2" in st.session_state:
+        point, location_label = st.session_state["_scout_loaded_location_v2"]
         now = datetime.now(ZoneInfo(point["timezone"]))
         local_today = now.date()
         start = date(local_today.year, 1, 1)
@@ -122,7 +122,7 @@ with weather_tab:
         st.info("Enter a location and select Load local weather to verify the two weather sources.")
     st.markdown("[NWS forecast documentation](https://www.weather.gov/documentation/services-web-api) · "
                 "[ACIS historical climate data](https://www.drought.gov/data-maps-tools/gridded-climate-datasets-applied-climate-information-system-acis-nrcc-interpolated) · "
-                "[Census ZIP-area Gazetteer](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2025.html)")
+                "[Census TIGERweb](https://tigerweb.geo.census.gov/tigerwebmain/TIGERweb_geography_details.html) · [Zippopotam.us / GeoNames](https://api.zippopotam.us/)")
 
 def show_calendar(table, include_hosts=False):
     if table.empty:
